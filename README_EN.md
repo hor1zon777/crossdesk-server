@@ -26,6 +26,33 @@ Clients try P2P connections and use TURN when needed. The current [Compose deplo
 
 ## Quick deployment
 
+### Option 1: single binary (no Docker)
+
+One-click install as a systemd service that starts on boot and restarts automatically (`--with-coturn` also installs the TURN relay):
+
+```sh
+curl -fsSL https://github.com/kunkundi/crossdesk-server/releases/latest/download/install.sh \
+  | sudo bash -s -- --external-ip <public-ip> --with-coturn
+```
+
+The script falls back to GitHub mirrors when GitHub is unreachable. If the script itself cannot be downloaded, prefix the URL with a mirror: `https://ghfast.top/https://github.com/...`.
+
+Or install manually:
+
+Download `crossdesk_server-linux-amd64` / `crossdesk_server-linux-arm64` from a [Release](https://github.com/kunkundi/crossdesk-server/releases). It is a self-contained executable: the admin dashboard is embedded, and certificates and the database are created on first start:
+
+```sh
+sudo install -m 755 crossdesk_server-linux-amd64 /usr/local/bin/crossdesk_server
+sudo mkdir -p /etc/crossdesk
+sudo crossdesk_server --init-config /etc/crossdesk/crossdesk.env   # generates random secrets
+sudo vi /etc/crossdesk/crossdesk.env                               # set EXTERNAL_IP
+sudo crossdesk_server --config /etc/crossdesk/crossdesk.env
+```
+
+TURN relaying still needs Coturn (a distribution package or a container). Follow the step-by-step [binary deployment tutorial](docs/BINARY_DEPLOYMENT_EN.md) (systemd, Coturn, firewall, upgrades, FAQ); see the [single-binary guide](docs/DEPLOYMENT_EN.md#single-binary) for all options.
+
+### Option 2: Docker Compose (includes Coturn)
+
 Use a **Linux amd64 / arm64** server with Docker Engine and the Compose plugin. The deployment uses host networking. Download `compose.yaml` and `env.example` from the **same [Release](https://github.com/kunkundi/crossdesk-server/releases)** into a dedicated directory, then run:
 
 ```sh
@@ -34,7 +61,7 @@ openssl rand -hex 32
 openssl rand -hex 32
 ```
 
-Edit `.env` before starting. Keep the fixed release image tag, set `EXTERNAL_IP` to the public IP and `INTERNAL_IP` to a local address Coturn can bind. Put the two different generated secrets in `COTURN_AUTH_SECRET` and `COTURN_STATELESS_NONCE_SECRET`. The source repository uses [`.env.example`](.env.example) instead of the release asset's `env.example`; its image defaults to `latest`, so select a fixed tag for deployment.
+Edit `.env` before starting. Keep the fixed release image tag, set `EXTERNAL_IP` to the public IP and `INTERNAL_IP` to a local address Coturn can bind. Put the two different generated secrets in `COTURN_AUTH_SECRET` and `COTURN_STATELESS_NONCE_SECRET`; alternatively, `docker run --rm --network host <image> --init-config > .env` writes a `.env` with random secrets. The source repository uses [`.env.example`](.env.example) instead of the release asset's `env.example`; its image defaults to `latest`, so select a fixed tag for deployment.
 
 Open the configured ports in both the firewall and cloud security group:
 

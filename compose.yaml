@@ -36,6 +36,8 @@ services:
       CROSSDESK_ICE_SERVERS: "${CROSSDESK_ICE_SERVERS:-}"
       ADMIN_USERNAME: "${ADMIN_USERNAME:-}"
       ADMIN_PASSWORD: "${ADMIN_PASSWORD:-}"
+      # Coturn 降权为 nobody:nogroup 后写入 ${CROSSDESK_LOG_DIR}/coturn，由服务端启动时创建并授权。
+      CROSSDESK_COTURN_LOG_OWNER: "65534:65534"
     volumes:
       - "${CROSSDESK_DATA_DIR:-/var/lib/crossdesk}:/var/lib/crossdesk"
       - "${CROSSDESK_LOG_DIR:-/var/log/crossdesk}:/var/log/crossdesk"

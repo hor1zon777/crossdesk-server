@@ -24,13 +24,14 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
 
-      - name: Validate shell scripts and Compose configuration
+      - name: Validate install script and Compose configuration
         shell: bash
         env:
           COTURN_AUTH_SECRET: ci-validation-only-not-for-production
           COTURN_STATELESS_NONCE_SECRET: ci-validation-only-not-for-production
         run: |
-          bash -n docker/start.sh docker/generate_certs.sh
+          bash -n scripts/install.sh
+          shellcheck scripts/install.sh
           docker compose --env-file .env.example config --quiet
 
   build:
@@ -84,6 +85,26 @@ jobs:
           xmake b --root -vy crossdesk_server
           BINARY_PATH="$(find build -type f -path '*/release/crossdesk_server' | head -n 1)"
           test -n "${BINARY_PATH}"
+          # 单文件发布：除 glibc 外不应依赖其他动态库（C++ 运行库、OpenSSL、SQLite 均已静态链接）。
+          if ldd "${BINARY_PATH}" | grep -E 'libstdc\+\+|libgcc_s|libssl|libcrypto|libsqlite3'; then
+            echo "crossdesk_server must not depend on the libraries above" >&2
+            exit 1
+          fi
+          "${BINARY_PATH}" --version
+
+      - name: Run bootstrap tests
+        env:
+            XMAKE_GLOBALDIR: /data
+            XMAKE_ROOT: y
+        shell: bash
+        run: |
+          xmake b --root -y bootstrap_test
+          xmake r --root bootstrap_test
+
+      - name: Prepare ${{ matrix.arch }} artifact
+        shell: bash
+        run: |
+          BINARY_PATH="$(find build -type f -path '*/release/crossdesk_server' | head -n 1)"
           mkdir -p dist
           cp "${BINARY_PATH}" "./dist/${{ matrix.artifact_name }}"
 
@@ -312,6 +333,16 @@ jobs:
           CROSSDESK_IMAGE_REPOSITORY: ${{ secrets.DOCKERHUB_USERNAME }}/crossdesk-server
         run: |
           cp compose.yaml dist/compose.yaml
+          # 发布的安装脚本默认安装本次 tag，并从构建它的仓库下载（fork 同样适用）。
+          sed \
+            -e "s|^REPO=.*|REPO=\"\${CROSSDESK_REPO:-${GITHUB_REPOSITORY}}\"|" \
+            -e "s|^VERSION=.*|VERSION=\"${GITHUB_REF_NAME}\"|" \
+            scripts/install.sh > dist/install.sh
+          grep -qxF "VERSION=\"${GITHUB_REF_NAME}\"" dist/install.sh
+          grep -qxF "REPO=\"\${CROSSDESK_REPO:-${GITHUB_REPOSITORY}}\"" dist/install.sh
+          bash -n dist/install.sh
+          # 一键安装脚本下载二进制后据此校验完整性。
+          (cd dist && sha256sum crossdesk_server-linux-amd64 crossdesk_server-linux-arm64 > SHA256SUMS)
           if [ "${CROSSDESK_IMAGE_REPOSITORY}" = "/crossdesk-server" ]; then
             # fork 未推送镜像：保留默认镜像配置，部署时请用发布的二进制自行构建镜像。
             cp .env.example dist/env.example
@@ -330,4 +361,6 @@ jobs:
             dist/crossdesk_server-linux-arm64
             dist/compose.yaml
             dist/env.example
+            dist/install.sh
+            dist/SHA256SUMS
           generate_release_notes: true

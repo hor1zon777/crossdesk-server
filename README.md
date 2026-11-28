@@ -26,6 +26,33 @@
 
 ## 快速部署
 
+### 方式一：单文件运行（无需 Docker）
+
+一键安装并注册为开机自启、自动保活的 systemd 服务（`--with-coturn` 同时安装 TURN 中继）：
+
+```sh
+curl -fsSL https://github.com/kunkundi/crossdesk-server/releases/latest/download/install.sh \
+  | sudo bash -s -- --external-ip <公网IP> --with-coturn
+```
+
+脚本连接不上 GitHub 时会自动改用国内镜像下载；如果连脚本都下载不了，在地址前加上镜像前缀：`https://ghfast.top/https://github.com/...`。
+
+也可以手动安装：
+
+从 [Release](https://github.com/kunkundi/crossdesk-server/releases) 下载对应架构的 `crossdesk_server-linux-amd64` / `crossdesk_server-linux-arm64`，它是自包含的单个可执行文件（管理后台已内嵌，证书与数据库首次启动自动生成）：
+
+```sh
+sudo install -m 755 crossdesk_server-linux-amd64 /usr/local/bin/crossdesk_server
+sudo mkdir -p /etc/crossdesk
+sudo crossdesk_server --init-config /etc/crossdesk/crossdesk.env   # 自动生成随机密钥
+sudo vi /etc/crossdesk/crossdesk.env                               # 填写 EXTERNAL_IP
+sudo crossdesk_server --config /etc/crossdesk/crossdesk.env
+```
+
+TURN 中继需另行运行 Coturn（发行版软件包或容器均可）。从零开始的分步说明见 [二进制部署教程](docs/BINARY_DEPLOYMENT.md)（含 systemd、Coturn、防火墙、升级与常见问题），全部参数见 [单文件部署指南](docs/DEPLOYMENT.md#single-binary)。
+
+### 方式二：Docker Compose（含 Coturn）
+
 准备安装了 Docker Engine 与 Compose 插件的 **Linux amd64 / arm64** 服务器，部署使用 host 网络。从**同一 [Release](https://github.com/kunkundi/crossdesk-server/releases)** 下载 `compose.yaml` 和 `env.example` 到独立部署目录，执行：
 
 ```sh
@@ -34,7 +61,7 @@ openssl rand -hex 32
 openssl rand -hex 32
 ```
 
-启动前编辑 `.env`：保留对应发布版本的固定镜像 tag，`EXTERNAL_IP` 填公网 IP，`INTERNAL_IP` 填 Coturn 能绑定的本机地址。将上面两次生成的不同密钥分别填入 `COTURN_AUTH_SECRET` 和 `COTURN_STATELESS_NONCE_SECRET`。源码仓库的文件名是 [`.env.example`](.env.example)，默认镜像为 `latest`，使用时需自行选择固定 tag。
+启动前编辑 `.env`：保留对应发布版本的固定镜像 tag，`EXTERNAL_IP` 填公网 IP，`INTERNAL_IP` 填 Coturn 能绑定的本机地址。将上面两次生成的不同密钥分别填入 `COTURN_AUTH_SECRET` 和 `COTURN_STATELESS_NONCE_SECRET`；也可以用 `docker run --rm --network host <镜像> --init-config > .env` 直接生成带随机密钥的 `.env`。源码仓库的文件名是 [`.env.example`](.env.example)，默认镜像为 `latest`，使用时需自行选择固定 tag。
 
 按配置同时放通防火墙与云安全组：
 

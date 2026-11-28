@@ -2,9 +2,102 @@
 
 [返回项目首页](../README.md) · [English](DEPLOYMENT_EN.md)
 
-[部署服务](#运行服务) · [ICE 节点](#ice) · [证书与客户端](#clients) · [状态接口](#stats) · [源码构建](#build)
+[单文件部署](#single-binary) · [Docker 部署](#运行服务) · [ICE 节点](#ice) · [证书与客户端](#clients) · [状态接口](#stats) · [源码构建](#build)
 
-## 运行服务
+<a id="single-binary"></a>
+
+## 单文件部署（无需 Docker）
+
+> 第一次部署建议直接按 [二进制部署教程](BINARY_DEPLOYMENT.md) 逐步操作，本节为参考摘要。
+
+`crossdesk_server` 是自包含的单个可执行文件：管理后台页面已内嵌，首次启动会自动创建数据 / 日志目录、按 `EXTERNAL_IP` 生成自签名证书并初始化数据库，不需要额外脚本、`openssl` 命令或 SQLite 运行库。发布的 Linux 二进制只依赖 glibc（Ubuntu 22.04 / Debian 12 及更新的发行版可直接运行）。
+
+### 1. 下载并生成配置
+
+从 [GitHub Release](https://github.com/kunkundi/crossdesk-server/releases) 下载对应架构的二进制（`crossdesk_server-linux-amd64` 或 `crossdesk_server-linux-arm64`）：
+
+```bash
+curl -fLo crossdesk_server   https://github.com/kunkundi/crossdesk-server/releases/latest/download/crossdesk_server-linux-amd64
+sudo install -m 755 crossdesk_server /usr/local/bin/crossdesk_server
+
+sudo mkdir -p /etc/crossdesk
+sudo crossdesk_server --init-config /etc/crossdesk/crossdesk.env
+```
+
+`--init-config` 会生成权限为 `0600` 的配置文件，自动填入随机的 `COTURN_AUTH_SECRET`、`COTURN_STATELESS_NONCE_SECRET` 和管理后台密码 `ADMIN_PASSWORD`，并探测本机地址写入 `INTERNAL_IP`。编辑该文件，**填写 `EXTERNAL_IP`（公网 IP）**并核对 `INTERNAL_IP`。不带文件参数时模板输出到标准输出；已存在的文件不会被覆盖。
+
+### 2. 启动
+
+```bash
+sudo crossdesk_server --config /etc/crossdesk/crossdesk.env
+```
+
+| 参数 | 说明 |
+| --- | --- |
+| `-c, --config <文件>` | 加载 dotenv 格式配置；未指定时依次尝试 `CROSSDESK_CONFIG` 环境变量和当前目录的 `crossdesk.env` |
+| `-p, --port <端口>` | WSS / HTTPS 端口；也可用 `CROSSDESK_SERVER_PORT`，均未设置时为 `9090`（生成的模板为 `9099`） |
+| `--data-dir <目录>` | 证书与数据库目录；也可用 `CROSSDESK_DATA_DIR`，默认 `/var/lib/crossdesk` |
+| `--log-dir <目录>` | 日志目录；也可用 `CROSSDESK_LOG_DIR`，默认 `/var/log/crossdesk` |
+| `--generate-certs <IP或域名> <目录>` | 在指定目录生成一套新证书（用于[轮换](#certificate-rotation)），不覆盖已有文件 |
+| `--init-config [文件]` | 生成带随机密钥的配置模板 |
+
+优先级：命令行参数 > 进程环境变量 > 配置文件 > 默认值。配置项与 [`.env.example`](../.env.example) 完全相同，同一份文件也可以直接作为 Compose 的 `.env` 使用。以普通用户运行时，把 `--data-dir` / `--log-dir` 指向有写权限的目录即可。
+
+### 3. 注册为 systemd 服务
+
+```ini
+# /etc/systemd/system/crossdesk-server.service
+[Unit]
+Description=CrossDesk Server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/crossdesk_server --config /etc/crossdesk/crossdesk.env
+Restart=on-failure
+LimitNOFILE=32768
+TimeoutStopSec=20
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now crossdesk-server
+sudo systemctl status crossdesk-server
+```
+
+应用日志写入 `CROSSDESK_LOG_DIR`，同时输出到 journal。`LimitNOFILE` 决定信令连接上限，未调高时程序会按文件描述符上限自动降低 `CROSSDESK_MAX_CONNECTIONS` 并记录警告。
+
+### 4. TURN 中继（Coturn）
+
+客户端无法 P2P 直连时需要 TURN 中继。单文件部署时可直接使用发行版的 Coturn：`sudo apt-get install -y coturn`，然后写入 `/etc/turnserver.conf`，其中的值必须与 `crossdesk.env` 一致：
+
+```ini
+listening-port=3478
+listening-ip=<INTERNAL_IP>
+relay-ip=<INTERNAL_IP>
+external-ip=<EXTERNAL_IP>/<INTERNAL_IP>
+min-port=50000
+max-port=60000
+fingerprint
+use-auth-secret
+static-auth-secret=<COTURN_AUTH_SECRET>
+realm=crossdesk
+no-tls
+no-dtls
+no-cli
+no-multicast-peers
+```
+
+客户端只使用 `stun:` / `turn:`（UDP / TCP），因此这里关闭了 TLS / DTLS 监听，Coturn 无需读取服务端私钥。保存后执行 `sudo systemctl enable coturn && sudo systemctl restart coturn`。也可以只用 Docker 运行 Coturn，参见 [compose.yaml](../compose.yaml) 中的 `coturn` 服务。
+
+防火墙与云安全组需要放通的端口见[下文](#3-放通端口并启动)。随后按[证书与客户端连接](#clients)分发 `${CROSSDESK_DATA_DIR}/certs/api.crossdesk.cn_root.crt` 并配置客户端。
+
+<a id="运行服务"></a>
+
+## 运行服务（Docker Compose）
 
 ### 1. 准备部署配置
 
@@ -14,6 +107,12 @@
 
 ```bash
 cp env.example .env
+```
+
+也可以用镜像直接生成已填好随机密钥的 `.env`（之后仍需填写 `EXTERNAL_IP` 并核对 `INTERNAL_IP`，容器内探测到的地址可能不准确）：
+
+```bash
+sudo docker run --rm --network host crossdesk/crossdesk-server:<发布tag> --init-config > .env
 ```
 
 Release 附件中的 `env.example` 已固定对应镜像 tag。源码仓库中的文件名是 [`.env.example`](../.env.example)，其镜像值为 `latest`；使用它时请自行选择固定发布 tag。后续 Compose 命令都在配置目录执行。
@@ -35,7 +134,7 @@ Release 附件中的 `env.example` 已固定对应镜像 tag。源码仓库中�
 | `CROSSDESK_DATA_DIR` | 数据与证书的宿主机目录，默认 `/var/lib/crossdesk` |
 | `CROSSDESK_LOG_DIR` | 业务日志的宿主机目录，默认 `/var/log/crossdesk` |
 
-分别运行两次下面的命令，将两个不同的输出填入上述两个密钥字段：
+使用 `--init-config` 生成的 `.env` 已包含两个密钥；手动填写时，分别运行两次下面的命令，将两个不同的输出填入上述两个密钥字段：
 
 ```bash
 openssl rand -hex 32
@@ -99,9 +198,9 @@ CROSSDESK_ICE_SERVERS='[{"urls":["stun:203.0.113.10:3478"]},{"urls":["turn:203.0
 | `api.crossdesk.cn_bundle.crt` | 服务端证书链 |
 | `api.crossdesk.cn.key` | 服务端私钥，保留在服务器 |
 
-这些是程序约定的**文件名**，不要求服务器使用 `api.crossdesk.cn` 域名。[自动生成脚本](../docker/generate_certs.sh) 只将 `EXTERNAL_IP` 写入证书的 IP 地址范围；客户端应使用该 IP。使用自定义域名时，需提供包含该域名的有效证书链和私钥，分别放到 `bundle.crt` 和 `.key` 对应的上述路径。
+这些是程序约定的**文件名**，不要求服务器使用 `api.crossdesk.cn` 域名。程序首次启动时自动生成证书，只将 `EXTERNAL_IP` 写入证书的主题备用名称（IP 写为 IP 地址，域名写为 DNS 名称）；客户端应使用该地址。使用自定义域名时，需提供包含该域名的有效证书链和私钥，分别放到 `bundle.crt` 和 `.key` 对应的上述路径。
 
-[启动脚本](../docker/start.sh) 会复用已有证书。升级镜像或修改 `.env` 中的 IP 后，原证书仍会生效。使用受系统信任的 CA 证书时通常无需额外导入根证书。
+启动时会复用已有证书。升级程序 / 镜像或修改配置中的 IP 后，原证书仍会生效。使用受系统信任的 CA 证书时通常无需额外导入根证书。
 
 将自己部署的 `api.crossdesk.cn_root.crt` 复制到客户端后，按平台导入系统信任库：
 
@@ -128,11 +227,11 @@ sudo security add-trusted-cert -d -r trustRoot \
 
 ### 更换旧版自动生成的证书
 
-旧版脚本签发的服务器证书有效期为 3650 天，即使设备已信任根证书，iOS 仍会拒绝连接。可用 `openssl x509 -in api.crossdesk.cn_bundle.crt -noout -dates` 查看服务器证书的起止日期。新版脚本签发的服务器证书有效期为 825 天，请在到期前换证。
+旧版脚本签发的服务器证书有效期为 3650 天，即使设备已信任根证书，iOS 仍会拒绝连接。可用 `openssl x509 -in api.crossdesk.cn_bundle.crt -noout -dates` 查看服务器证书的起止日期。当前版本签发的服务器证书有效期为 825 天，请在到期前换证。
 
-1. 在服务器上用新版脚本运行 `bash docker/generate_certs.sh <EXTERNAL_IP> <新建空目录的绝对路径>`，将两个参数替换为实际值。脚本每次生成一套新证书。
+1. 在服务器上运行 `crossdesk_server --generate-certs <EXTERNAL_IP> <新建空目录的绝对路径>`，将两个参数替换为实际值；Docker 部署可执行 `sudo docker run --rm -v <新目录>:/out crossdesk/crossdesk-server:<发布tag> --generate-certs <EXTERNAL_IP> /out`。每次生成一套新证书，不会覆盖已有文件。
 2. 将新目录中的 `api.crossdesk.cn_root.crt` 分发给所有客户端并启用信任，切换前保留对旧根证书的信任。
-3. 在部署目录运行 `sudo docker compose down`。将 `${CROSSDESK_DATA_DIR}/certs` 移到备份位置，把新目录放到原来的 `certs` 路径，然后运行 `sudo docker compose up -d --no-build`。
+3. 停止服务（Compose 为 `sudo docker compose down`，systemd 为 `sudo systemctl stop crossdesk-server`）。将 `${CROSSDESK_DATA_DIR}/certs` 移到备份位置，把新目录放到原来的 `certs` 路径，然后重新启动服务。
 4. 使用配置的 IP 重新连接。确认客户端均可连接后移除旧根证书的信任。如需回退，停止服务、恢复备份的证书目录，再启动服务。
 
 ### 配置控制端与被控端
@@ -194,7 +293,14 @@ xmake f -c -m release -y
 xmake b -vy crossdesk_server
 ```
 
-首次构建前需确保 `xmake --version` 可用。其他系统的源码配置见 [xmake.lua](../xmake.lua)，当前发布流程只提供 Linux 二进制与容器镜像。切换 Debug 使用 `xmake f -m debug`；`xmake r -d crossdesk_server` 表示使用调试器运行。
+首次构建前需确保 `xmake --version` 可用。其他系统的源码配置见 [xmake.lua](../xmake.lua)，当前发布流程只提供 Linux 二进制与容器镜像。构建时 `src/admin/web` 下的管理后台资源会自动内嵌进二进制；Linux 上静态链接 C++ 运行库、OpenSSL 与 SQLite，产物只依赖 glibc。
+
+单文件启动相关的回归测试（配置解析、证书生成、目录准备）：
+
+```bash
+xmake b bootstrap_test
+xmake r bootstrap_test
+```切换 Debug 使用 `xmake f -m debug`；`xmake r -d crossdesk_server` 表示使用调试器运行。
 
 认证队列回归与旧协议 WSS 集成测试（需要 Python 3、`websockets>=15` 和 `openssl` 命令）：
 
@@ -210,7 +316,7 @@ python3 tests/credential_server_integration.py \
 
 ### 构建自己的运行镜像
 
-Dockerfile **只打包已编译的 Linux 二进制**。先在与目标镜像架构相同的 Ubuntu 22.04 环境完成 Release 编译，再在仓库根目录执行：
+Dockerfile **只打包已编译的单个 Linux 二进制**，镜像中不再包含启动脚本。先在与目标镜像架构相同的 Ubuntu 22.04 环境完成 Release 编译，再在仓库根目录执行：
 
 ```bash
 # amd64；arm64 将 x86_64 替换为 arm64
@@ -226,7 +332,7 @@ sudo docker compose pull coturn
 sudo docker compose up -d --no-build
 ```
 
-直接运行二进制时，需要先准备 [main.cpp](../src/main.cpp) 规定的 `/var/lib/crossdesk/certs`、数据库和日志路径；`CROSSDESK_DATA_DIR` / `CROSSDESK_LOG_DIR` 是 Compose 的宿主机挂载设置，不是二进制的路径覆盖参数。二进制不会自动生成证书。
+不使用 Docker 时直接运行构建产物即可，参见[单文件部署](#single-binary)。
 
 ### CI 测试镜像
 

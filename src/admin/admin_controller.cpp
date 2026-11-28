@@ -1,4 +1,5 @@
 #include "admin_controller.h"
+#include "admin_web_assets.h"
 #include "account_policy.h"
 #include "session_recovery.h"
 #include "notification_service.h"
@@ -217,51 +218,36 @@ int64_t CountForDeviceFilter(const DevicePresenceCounts& counts,
   return counts.all;
 }
 
-std::vector<std::filesystem::path> AdminWebRootCandidates() {
-  std::vector<std::filesystem::path> roots;
-  const char* env_root = std::getenv("CROSSDESK_ADMIN_WEB_DIR");
-  if (env_root && *env_root) {
-    roots.emplace_back(env_root);
-  }
-  roots.emplace_back("/crossdesk-server/admin");
-  roots.emplace_back("/usr/share/crossdesk/admin");
-  roots.emplace_back("src/admin/web");
-  roots.emplace_back("../src/admin/web");
-  std::error_code ec;
-  std::filesystem::path cwd = std::filesystem::current_path(ec);
-  while (!ec && !cwd.empty()) {
-    roots.emplace_back(cwd / "src/admin/web");
-    if (cwd == cwd.parent_path()) {
-      break;
-    }
-    cwd = cwd.parent_path();
-  }
-  return roots;
-}
-
 const std::set<std::string>& AdminAllowedWebFiles() {
   static const std::set<std::string> kAllowedFiles = {
       "index.html", "admin.css", "admin.js", "crossdesk-logo.png"};
   return kAllowedFiles;
 }
 
-std::filesystem::path ResolveAdminWebRoot() {
-  for (const auto& root : AdminWebRootCandidates()) {
-    std::filesystem::path index_path = root / "index.html";
-    std::error_code ec;
-    if (std::filesystem::is_regular_file(index_path, ec)) {
-      return root;
-    }
-  }
-  return {};
-}
-
-const std::filesystem::path& AdminWebRoot() {
-  static const std::filesystem::path kRoot = ResolveAdminWebRoot();
+// 开发时可设置 CROSSDESK_ADMIN_WEB_DIR 直接读取磁盘上的前端文件；
+// 未设置时使用构建时内嵌的资源，单个二进制即可提供管理后台。
+const std::filesystem::path& AdminWebOverrideRoot() {
+  static const std::filesystem::path kRoot = [] {
+    const char* env_root = std::getenv("CROSSDESK_ADMIN_WEB_DIR");
+    return env_root && *env_root ? std::filesystem::path(env_root)
+                                 : std::filesystem::path();
+  }();
   return kRoot;
 }
 
-void WarmAdminWebRoot() { (void)AdminWebRoot(); }
+void WarmAdminWebRoot() { (void)AdminWebOverrideRoot(); }
+
+bool ReadEmbeddedAdminWebFile(const std::string& file_name,
+                              std::string* content) {
+  for (size_t i = 0; i < kEmbeddedAdminWebAssetCount; ++i) {
+    const auto& asset = kEmbeddedAdminWebAssets[i];
+    if (file_name == asset.name) {
+      content->assign(reinterpret_cast<const char*>(asset.data), asset.size);
+      return true;
+    }
+  }
+  return false;
+}
 
 bool ReadAdminWebFile(const std::string& file_name, std::string* content) {
   if (!content ||
@@ -278,18 +264,18 @@ bool ReadAdminWebFile(const std::string& file_name, std::string* content) {
     return true;
   }
 
-  const auto& root = AdminWebRoot();
-  if (root.empty()) {
+  std::string body;
+  const auto& root = AdminWebOverrideRoot();
+  if (!root.empty()) {
+    std::ifstream file(root / file_name, std::ios::binary);
+    if (!file) {
+      return false;
+    }
+    body.assign(std::istreambuf_iterator<char>(file),
+                std::istreambuf_iterator<char>());
+  } else if (!ReadEmbeddedAdminWebFile(file_name, &body)) {
     return false;
   }
-
-  std::filesystem::path path = root / file_name;
-  std::ifstream file(path, std::ios::binary);
-  if (!file) {
-    return false;
-  }
-  std::string body((std::istreambuf_iterator<char>(file)),
-                   std::istreambuf_iterator<char>());
   *content = body;
   cache.emplace(file_name, std::move(body));
   return true;

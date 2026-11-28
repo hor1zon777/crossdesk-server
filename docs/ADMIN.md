@@ -76,7 +76,7 @@ CLI 使用临时 `cli-xxxxxxxxx` ID，仅可作为控制方；后台单独统计
 
 来源使用 TCP 对端 IP，不信任 `X-Forwarded-For` 或请求体中的来源字段；同一 NAT／反向代理后的用户共享来源额度。后台限流与设备密码限流相互独立，计数保存在服务进程内，重启后清空；多实例部署需在可信网关或共享存储中补充统一限流。
 
-前端源码位于 [src/admin/web](../src/admin/web)，容器内为 `/crossdesk-server/admin`。自定义 `CROSSDESK_ADMIN_WEB_DIR` 时，还需在 Compose 的 `environment` 中显式传入并挂载对应目录；仅添加到 `.env` 不会自动传入容器。修改前端资源后重启服务以刷新资源缓存。
+前端源码位于 [src/admin/web](../src/admin/web)，构建时内嵌进 `crossdesk_server` 二进制，部署时无需携带前端目录。开发调试时可设置 `CROSSDESK_ADMIN_WEB_DIR` 指向前端目录，改为从磁盘读取；Compose 部署还需在 `environment` 中显式传入并挂载对应目录，仅添加到 `.env` 不会自动传入容器。修改前端资源后重启服务以刷新资源缓存。
 
 升级时需部署新版服务端二进制或镜像及配套后台资源，并从部署环境中移除旧 `CROSSDESK_GEOIP_*` 配置和不再使用的 API 密钥。已有数据库可继续使用，其中历史地域列（如存在）不再读写。
 

@@ -12,3 +12,6 @@ cert/
 .vscode
 .vs
 continuous-desk-server.code-workspace
+
+# 单文件部署的本地配置（含密钥）
+crossdesk.env

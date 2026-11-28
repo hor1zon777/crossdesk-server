@@ -1,20 +1,8 @@
 FROM ubuntu:22.04
 
-ENV DEBIAN_FRONTEND=noninteractive
+# 镜像只包含单个 crossdesk_server 二进制：管理后台资源已内嵌，
+# 证书、目录与 Coturn 日志目录由程序启动时自行准备，无需额外脚本或 openssl 命令。
+# Coturn 运行在独立的固定版本官方容器中。
+COPY --chmod=755 dist/crossdesk_server /usr/local/bin/crossdesk_server
 
-RUN apt-get update && \
-    apt-get install -y --no-install-recommends \
-        ca-certificates \
-        libsqlite3-0 \
-        libstdc++6 \
-        openssl && \
-    rm -rf /var/lib/apt/lists/*
-
-# Coturn runs in a separate, pinned official container.
-# This image contains only CrossDesk Server and its certificate helper.
-COPY --chmod=755 docker/start.sh /start.sh
-COPY --chmod=755 docker/generate_certs.sh /docker/generate_certs.sh
-COPY --chmod=755 dist/crossdesk_server /crossdesk-server/crossdesk_server
-COPY src/admin/web /crossdesk-server/admin
-
-ENTRYPOINT ["/start.sh"]
+ENTRYPOINT ["/usr/local/bin/crossdesk_server"]

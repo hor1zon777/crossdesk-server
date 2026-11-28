@@ -2,9 +2,103 @@
 
 [Project overview](../README_EN.md) · [中文](DEPLOYMENT.md)
 
-[Run services](#run-services) · [ICE endpoints](#ice) · [Certificates and clients](#clients) · [Status API](#stats) · [Build](#build)
+[Single binary](#single-binary) · [Docker deployment](#run-services) · [ICE endpoints](#ice) · [Certificates and clients](#clients) · [Status API](#stats) · [Build](#build)
 
-## Run services
+<a id="single-binary"></a>
+
+## Single-binary deployment (no Docker)
+
+> For a first deployment, follow the step-by-step [binary deployment tutorial](BINARY_DEPLOYMENT_EN.md); this section is a reference summary.
+
+`crossdesk_server` is a self-contained executable. The admin dashboard is embedded. On first start it creates its data and log directories, generates a self-signed certificate for `EXTERNAL_IP`, and initializes the database. No helper scripts, `openssl` command, or SQLite runtime library are needed. Release Linux binaries depend only on glibc (Ubuntu 22.04 / Debian 12 or newer run them directly).
+
+### 1. Download and generate a configuration
+
+Download the binary for your architecture (`crossdesk_server-linux-amd64` or `crossdesk_server-linux-arm64`) from [GitHub Releases](https://github.com/kunkundi/crossdesk-server/releases):
+
+```bash
+curl -fLo crossdesk_server \
+  https://github.com/kunkundi/crossdesk-server/releases/latest/download/crossdesk_server-linux-amd64
+sudo install -m 755 crossdesk_server /usr/local/bin/crossdesk_server
+
+sudo mkdir -p /etc/crossdesk
+sudo crossdesk_server --init-config /etc/crossdesk/crossdesk.env
+```
+
+`--init-config` writes a `0600` configuration file. It fills in random `COTURN_AUTH_SECRET`, `COTURN_STATELESS_NONCE_SECRET`, and admin `ADMIN_PASSWORD` values, and writes the detected local address to `INTERNAL_IP`. Edit the file, **set `EXTERNAL_IP` (the public IP)**, and check `INTERNAL_IP`. Without a file argument the template goes to stdout. Existing files are never overwritten.
+
+### 2. Start
+
+```bash
+sudo crossdesk_server --config /etc/crossdesk/crossdesk.env
+```
+
+| Option | Description |
+| --- | --- |
+| `-c, --config <file>` | Load a dotenv-style configuration. Without it, the `CROSSDESK_CONFIG` environment variable and then `./crossdesk.env` are tried |
+| `-p, --port <port>` | WSS / HTTPS port; also `CROSSDESK_SERVER_PORT`. Defaults to `9090` (the generated template uses `9099`) |
+| `--data-dir <dir>` | Certificate and database directory; also `CROSSDESK_DATA_DIR`. Defaults to `/var/lib/crossdesk` |
+| `--log-dir <dir>` | Log directory; also `CROSSDESK_LOG_DIR`. Defaults to `/var/log/crossdesk` |
+| `--generate-certs <IP-or-host> <dir>` | Generate a new certificate set in a directory (for [rotation](#certificate-rotation)); never overwrites |
+| `--init-config [file]` | Generate a configuration template with random secrets |
+
+Precedence: command-line options > process environment > configuration file > defaults. Variables are identical to [`.env.example`](../.env.example), so the same file also works as the Compose `.env`. To run as an unprivileged user, point `--data-dir` / `--log-dir` at writable directories.
+
+### 3. Run under systemd
+
+```ini
+# /etc/systemd/system/crossdesk-server.service
+[Unit]
+Description=CrossDesk Server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/crossdesk_server --config /etc/crossdesk/crossdesk.env
+Restart=on-failure
+LimitNOFILE=32768
+TimeoutStopSec=20
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now crossdesk-server
+sudo systemctl status crossdesk-server
+```
+
+Application logs are written to `CROSSDESK_LOG_DIR` and to the journal. `LimitNOFILE` bounds signaling connections. Without it, the server lowers `CROSSDESK_MAX_CONNECTIONS` to fit the descriptor limit and logs a warning.
+
+### 4. TURN relay (Coturn)
+
+Clients need a TURN relay when P2P fails. With a single-binary deployment you can use your distribution's Coturn: `sudo apt-get install -y coturn`, then write `/etc/turnserver.conf`. Its values must match `crossdesk.env`:
+
+```ini
+listening-port=3478
+listening-ip=<INTERNAL_IP>
+relay-ip=<INTERNAL_IP>
+external-ip=<EXTERNAL_IP>/<INTERNAL_IP>
+min-port=50000
+max-port=60000
+fingerprint
+use-auth-secret
+static-auth-secret=<COTURN_AUTH_SECRET>
+realm=crossdesk
+no-tls
+no-dtls
+no-cli
+no-multicast-peers
+```
+
+Clients only use `stun:` / `turn:` (UDP / TCP), so TLS / DTLS listeners are disabled and Coturn never reads the server private key. Then run `sudo systemctl enable coturn && sudo systemctl restart coturn`. You can also run only Coturn in Docker; see the `coturn` service in [compose.yaml](../compose.yaml).
+
+See [below](#3-open-ports-and-start) for the firewall and security-group ports. Then distribute `${CROSSDESK_DATA_DIR}/certs/api.crossdesk.cn_root.crt` and configure clients as described in [Certificates and client setup](#clients).
+
+<a id="run-services"></a>
+
+## Run services (Docker Compose)
 
 ### 1. Prepare the deployment files
 
@@ -14,6 +108,12 @@ Download **`compose.yaml`** and **`env.example`** from the same [GitHub Release]
 
 ```bash
 cp env.example .env
+```
+
+Alternatively, let the image generate a `.env` with random secrets. You still need to set `EXTERNAL_IP` and check `INTERNAL_IP`, because the address detected inside a container may be wrong:
+
+```bash
+sudo docker run --rm --network host crossdesk/crossdesk-server:<release-tag> --init-config > .env
 ```
 
 The release's `env.example` pins the corresponding image tag. The source repository instead provides [`.env.example`](../.env.example), which uses `latest`; choose a fixed release tag when using that file. Run all subsequent Compose commands from the configuration directory.
@@ -35,7 +135,7 @@ Complete these values in a text editor and replace every example address. Public
 | `CROSSDESK_DATA_DIR` | Host data/certificate directory; defaults to `/var/lib/crossdesk` |
 | `CROSSDESK_LOG_DIR` | Host application-log directory; defaults to `/var/log/crossdesk` |
 
-Run the following twice and use the two different outputs for the two secret fields above:
+A `.env` generated by `--init-config` already contains both secrets. To fill them manually, run the following twice and use the two different outputs for the two secret fields above:
 
 ```bash
 openssl rand -hex 32
@@ -99,9 +199,9 @@ Default files are stored under `${CROSSDESK_DATA_DIR}/certs/`:
 | `api.crossdesk.cn_bundle.crt` | Server certificate chain |
 | `api.crossdesk.cn.key` | Server private key, retained on the server |
 
-These are **filenames expected by the program**; your server does not need the `api.crossdesk.cn` domain. The [certificate generator](../docker/generate_certs.sh) includes only `EXTERNAL_IP` as an IP subject alternative name. Use that IP in clients. For a custom domain, supply a valid certificate chain covering that domain and its private key at the `bundle.crt` and `.key` paths listed above.
+These are **filenames expected by the program**; your server does not need the `api.crossdesk.cn` domain. The server generates the certificate on first start and includes only `EXTERNAL_IP` as a subject alternative name (an IP address SAN for IPs, a DNS SAN for hostnames). Use that address in clients. For a custom domain, supply a valid certificate chain covering that domain and its private key at the `bundle.crt` and `.key` paths listed above.
 
-The [startup script](../docker/start.sh) reuses existing certificates across image upgrades and IP changes in `.env`. A certificate issued by a system-trusted CA usually needs no separate root import.
+Existing certificates are reused across binary / image upgrades and IP changes in the configuration. A certificate issued by a system-trusted CA usually needs no separate root import.
 
 Copy your deployment's `api.crossdesk.cn_root.crt` to each client and import it into the system trust store:
 
@@ -128,11 +228,11 @@ After manually installing the root certificate profile on an iPhone or iPad, ope
 
 ### Replace certificates issued by the old generator
 
-The old generator issued server certificates valid for 3650 days. iOS rejects them even when the device trusts the root. Run `openssl x509 -in api.crossdesk.cn_bundle.crt -noout -dates` to check the server certificate's validity dates. The updated generator issues server certificates valid for 825 days. Schedule replacement before expiry.
+The old generator issued server certificates valid for 3650 days. iOS rejects them even when the device trusts the root. Run `openssl x509 -in api.crossdesk.cn_bundle.crt -noout -dates` to check the server certificate's validity dates. The current version issues server certificates valid for 825 days. Schedule replacement before expiry.
 
-1. On the server, run the updated script with `bash docker/generate_certs.sh <EXTERNAL_IP> <absolute-path-to-new-empty-directory>`. Substitute the actual IP and directory. Each run creates a new root and server certificate.
+1. On the server, run `crossdesk_server --generate-certs <EXTERNAL_IP> <absolute-path-to-new-empty-directory>`, substituting the actual IP and directory. With Docker, run `sudo docker run --rm -v <new-dir>:/out crossdesk/crossdesk-server:<release-tag> --generate-certs <EXTERNAL_IP> /out`. Each run creates a new root and server certificate and never overwrites existing files.
 2. Distribute the new directory's `api.crossdesk.cn_root.crt` to all clients and enable trust for it. Keep the old root trusted until the switch is complete.
-3. In the deployment directory, run `sudo docker compose down`. Move `${CROSSDESK_DATA_DIR}/certs` to a backup location, put the new directory at the original `certs` path, then run `sudo docker compose up -d --no-build`.
+3. Stop the service (`sudo docker compose down` for Compose, `sudo systemctl stop crossdesk-server` for systemd). Move `${CROSSDESK_DATA_DIR}/certs` to a backup location, put the new directory at the original `certs` path, then start the service again.
 4. Reconnect using the configured IP. Once all clients connect, remove trust for the old root. To roll back, stop the services, restore the saved certificate directory, and start the services again.
 
 ### Configure the controller and host
@@ -194,7 +294,14 @@ xmake f -c -m release -y
 xmake b -vy crossdesk_server
 ```
 
-Ensure `xmake --version` works before the first build. See [xmake.lua](../xmake.lua) for other platform configurations; the current release workflow provides only Linux binaries and images. Select Debug with `xmake f -m debug`; `xmake r -d crossdesk_server` runs through a debugger.
+Ensure `xmake --version` works before the first build. See [xmake.lua](../xmake.lua) for other platform configurations; the current release workflow provides only Linux binaries and images. The build embeds the admin assets from `src/admin/web` into the binary; on Linux it statically links the C++ runtime, OpenSSL, and SQLite, so the result depends only on glibc. Select Debug with `xmake f -m debug`; `xmake r -d crossdesk_server` runs through a debugger.
+
+Single-binary startup regression tests (config parsing, certificate generation, directory setup):
+
+```bash
+xmake b bootstrap_test
+xmake r bootstrap_test
+```
 
 Credential queue regression and legacy WSS integration tests require Python 3, `websockets>=15` and the `openssl` command:
 
@@ -210,7 +317,7 @@ The test creates isolated certificates and databases in a temporary directory. I
 
 ### Build a local runtime image
 
-The Dockerfile **packages an already compiled Linux binary**. Complete a Release build on Ubuntu 22.04 with the same architecture as the target image, then run from the repository root:
+The Dockerfile **packages a single already compiled Linux binary**; the image no longer contains startup scripts. Complete a Release build on Ubuntu 22.04 with the same architecture as the target image, then run from the repository root:
 
 ```bash
 # amd64; replace x86_64 with arm64 for an arm64 build
@@ -226,7 +333,7 @@ sudo docker compose pull coturn
 sudo docker compose up -d --no-build
 ```
 
-Direct binary execution requires the certificate, database, and log paths defined in [main.cpp](../src/main.cpp), including `/var/lib/crossdesk/certs`. `CROSSDESK_DATA_DIR` / `CROSSDESK_LOG_DIR` configure Compose host mounts; they do not override paths in the binary. The binary does not generate certificates.
+Without Docker, run the build output directly; see [single-binary deployment](#single-binary).
 
 ### CI test image
 

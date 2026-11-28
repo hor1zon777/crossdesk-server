@@ -25,6 +25,69 @@ add_packages("spdlog", "websocketpp", "openssl3", "sqlite3", "asio", "nlohmann_j
 
 includes("thirdparty")
 
+-- 服务端版本号：tag 构建取 tag 名，否则取 git describe。
+rule("crossdesk.version")
+    on_load(function (target)
+        local version = os.getenv("GITHUB_REF_TYPE") == "tag" and os.getenv("GITHUB_REF_NAME")
+        if not version or version == "" then
+            local output = try {function ()
+                return os.iorunv("git",
+                    {"describe", "--tags", "--match", "v[0-9]*", "--always", "--dirty"},
+                    {curdir = os.projectdir()})
+            end}
+            version = output and output:trim() or "dev"
+        end
+        target:add("defines", 'CROSSDESK_SERVER_VERSION="' .. version:gsub("[^%w%.%+%-%_]", "_") .. '"')
+    end)
+
+-- 将管理后台静态资源内嵌进二进制，部署时只需一个可执行文件。
+-- 自行生成而不用 utils.bin2c，避免不同 xmake 版本的结尾 0 字节差异。
+rule("crossdesk.embed_admin_web")
+    on_load(function (target)
+        local webdir = path.join(os.projectdir(), "src", "admin", "web")
+        local names = {"index.html", "admin.css", "admin.js", "crossdesk-logo.png"}
+        local lines = {
+            "// 由 xmake.lua 自动生成，请勿手动修改。",
+            "#include \"admin_web_assets.h\"",
+            "",
+            "namespace {"
+        }
+        for index, name in ipairs(names) do
+            local data = io.readfile(path.join(webdir, name), {encoding = "binary"})
+            assert(data, "missing admin web asset: " .. name)
+            table.insert(lines, "const unsigned char kAsset" .. index .. "[] = {")
+            local chunk = {}
+            for offset = 1, #data do
+                table.insert(chunk, string.format("0x%02x,", data:byte(offset)))
+                if #chunk == 24 then
+                    table.insert(lines, table.concat(chunk))
+                    chunk = {}
+                end
+            end
+            if #chunk > 0 then
+                table.insert(lines, table.concat(chunk))
+            end
+            table.insert(lines, "0x00};")
+        end
+        table.insert(lines, "}  // namespace")
+        table.insert(lines, "")
+        table.insert(lines, "const EmbeddedAdminWebAsset kEmbeddedAdminWebAssets[] = {")
+        for index, name in ipairs(names) do
+            -- 末尾补的 0x00 不计入资源大小。
+            table.insert(lines, string.format("    {\"%s\", kAsset%d, sizeof(kAsset%d) - 1},", name, index, index))
+        end
+        table.insert(lines, "};")
+        table.insert(lines, "const size_t kEmbeddedAdminWebAssetCount = sizeof(kEmbeddedAdminWebAssets) / sizeof(kEmbeddedAdminWebAssets[0]);")
+        table.insert(lines, "")
+        local content = table.concat(lines, "\n")
+        local outfile = path.join(target:autogendir(), "admin_web_assets.cpp")
+        -- 内容不变时不重写，避免无谓的重新编译。
+        if not os.isfile(outfile) or io.readfile(outfile) ~= content then
+            io.writefile(outfile, content)
+        end
+        target:add("files", outfile)
+    end)
+
 target("log")
     set_kind("object")
     add_files("src/log/log.cpp")
@@ -56,18 +119,12 @@ target("admin")
     add_deps("log", "transmission", "presence", "device_db_manager", "notification")
     add_files("src/admin/*.cpp")
     add_includedirs("src/admin", "src", "src/device_db_manager", "src/log", {public = true})
-    on_load(function (target)
-        local version = os.getenv("GITHUB_REF_TYPE") == "tag" and os.getenv("GITHUB_REF_NAME")
-        if not version or version == "" then
-            local output = try {function ()
-                return os.iorunv("git",
-                    {"describe", "--tags", "--match", "v[0-9]*", "--always", "--dirty"},
-                    {curdir = os.projectdir()})
-            end}
-            version = output and output:trim() or "dev"
-        end
-        target:add("defines", 'CROSSDESK_SERVER_VERSION="' .. version:gsub("[^%w%.%+%-%_]", "_") .. '"')
-    end)
+    add_rules("crossdesk.version", "crossdesk.embed_admin_web")
+
+target("bootstrap")
+    set_kind("object")
+    add_files("src/bootstrap/*.cpp")
+    add_includedirs("src", {public = true})
 
 target("negotiation")
     set_kind("object")
@@ -87,8 +144,20 @@ target("server")
 
 target("crossdesk_server")
     set_kind("binary")
-    add_deps("log", "common", "server")
+    add_rules("crossdesk.version")
+    add_deps("log", "common", "server", "bootstrap")
     add_files("src/main.cpp")
+    if is_os("linux") then
+        -- 静态链接 C++ 运行库，发布的二进制只依赖 glibc，可直接拷贝运行。
+        add_ldflags("-static-libstdc++", "-static-libgcc", {force = true})
+    end
+
+target("bootstrap_test")
+    set_kind("binary")
+    set_default(false)
+    add_deps("bootstrap")
+    add_files("tests/bootstrap_test.cpp")
+    add_includedirs("src")
 
 target("presence_manager_test")
     set_kind("binary")

@@ -75,7 +75,7 @@ The source is the TCP peer IP; `X-Forwarded-For` and source fields in request bo
 
 Transport peer IPs are used in memory for connection handling and authentication rate limits. They are not returned through the admin API, displayed in the dashboard or recorded in new signaling connection logs. The server does not query external IP geolocation services or display regional distributions. Historical logs and logs from the separate Coturn service retain their respective retention policies.
 
-Frontend source lives in [src/admin/web](../src/admin/web), installed at `/crossdesk-server/admin` in the container. A custom `CROSSDESK_ADMIN_WEB_DIR` must also be explicitly passed through Compose's `environment` and its directory mounted. Adding it to `.env` alone does not pass it into the container. Restart the service after frontend changes to refresh its asset cache.
+Frontend source lives in [src/admin/web](../src/admin/web) and is embedded into the `crossdesk_server` binary at build time, so deployments do not ship a frontend directory. For development, set `CROSSDESK_ADMIN_WEB_DIR` to the frontend directory to serve files from disk instead; with Compose it must also be explicitly passed through `environment` and its directory mounted. Adding it to `.env` alone does not pass it into the container. Restart the service after frontend changes to refresh its asset cache.
 
 Upgrading requires deploying the new server binary/image and matching admin assets. Remove obsolete `CROSSDESK_GEOIP_*` variables and the unused API key from your deployment environment. Existing database files remain compatible; legacy location columns, if present, are no longer read or written.
 
