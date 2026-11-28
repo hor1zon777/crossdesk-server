@@ -76,6 +76,11 @@ class SignalNegotiation {
                        const CredentialDispatch& dispatch = {});
   bool turn_credentials(websocketpp::connection_hdl hdl, const json& j);
   bool client_info(websocketpp::connection_hdl hdl, const json& j);
+  // account_register / account_login / account_logout / account_devices。
+  bool account_request(websocketpp::connection_hdl hdl, const json& j,
+                       const std::string& source_address = "",
+                       const CredentialDispatch& dispatch = {});
+  void SetAccountRegistrationEnabled(bool enabled) { account_registration_ = enabled; }
   bool revoke_reconnect_credential(websocketpp::connection_hdl hdl);
   void OnTemporaryControllerDisconnect(const std::string& user_id);
   void ForgetPasswordChangeResults(const std::string& device_id);
@@ -159,6 +164,7 @@ class SignalNegotiation {
   bool ConfirmDelivery(const DeliveryKey& key, websocketpp::connection_hdl host,
                        const std::string& delivery_id);
   SessionRecovery* recovery_ = nullptr;
+  bool account_registration_ = true;
 };
 
 #endif

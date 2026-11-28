@@ -219,6 +219,9 @@ SignalServer::SignalServer(uint16_t port, std::string certs_dir,
       transmission_manager_, device_db_manager_.get(), nullptr,
       CreateIceServerConfigIssuer(), nullptr, source_rate);
   signal_negotiation_->SetSessionRecovery(session_recovery_.get());
+  // 是否允许客户端自助注册账号（0 关闭，默认开启）。
+  signal_negotiation_->SetAccountRegistrationEnabled(
+      EnvMillis("CROSSDESK_ACCOUNT_REGISTRATION", 1, 0, 1) != 0);
   signal_negotiation_->SetSendMsgCallback(std::bind(&SignalServer::SendMsg,
                                                     this, std::placeholders::_1,
                                                     std::placeholders::_2));
@@ -1691,6 +1694,13 @@ void SignalServer::ProcessMessage(
         break;
       case "client_info"_H:
         valid = signal_negotiation_->client_info(hdl, j);
+        break;
+      case "account_register"_H:
+      case "account_login"_H:
+      case "account_logout"_H:
+      case "account_devices"_H:
+        valid = signal_negotiation_->account_request(hdl, j, state->source_address,
+                                                     dispatch);
         break;
       case "recent_connections_presence"_H: {
         const std::string user_id = transmission_manager_->GetUserId(hdl);

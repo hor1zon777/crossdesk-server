@@ -101,6 +101,23 @@ CLI 每次启动／新建连接发送 `{"type":"login","user_id":"cli"}`。成�
 
 桌面端复用缓存目录 `identity.json` 中的配对私钥，使用独立协议域签署登录证明，不上传私钥或可信名单。备份 ID/密码缓存与私钥；丢失私钥需恢复备份或清理旧 ID 缓存后重新注册。过期 ID 清理会删除整条设备记录，其绑定公钥同时删除，无额外孤立公钥记录。
 
+### 账号与同账号免密远控
+
+账号仅在已通过设备密钥登录（见上节）的 WSS 连接上使用，绑定对象是该连接已验证的设备 ID B，而不是 `C-B` 名称或来源 IP。数据库新增 `accounts`（小写用户名、Argon2id 密码摘要）和 `account_devices`（设备 → 账号，一台设备同时只属于一个账号，每个账号最多 200 台）。设备身份被删除（过期清理、管理员清理）时，触发器同步删除其账号绑定。
+
+信令消息（均可带不超过 64 字节的 `request_id`，响应原样回传；失败返回 `status: "failed"` 和 `error_code`）：
+
+| 请求 | 字段 | 说明 |
+| --- | --- | --- |
+| `account_register` | `username`、`password`、可选 `device_name` | 用户名 3–32 位 `[A-Za-z0-9_.@-]`，不区分大小写；密码 8–128 字节。成功即创建账号并绑定当前设备。`CROSSDESK_ACCOUNT_REGISTRATION=0` 时返回 `REGISTRATION_DISABLED` |
+| `account_login` | `username`、`password`、可选 `device_name` | 成功后将当前设备绑定到该账号（替换旧绑定） |
+| `account_logout` | — | 解除当前设备的账号绑定 |
+| `account_devices` | 可选 `device_name` | 返回 `logged_in`、`username` 和 `devices[]`（`id`、`name`、`platform`、`version`、`online`、`self`） |
+
+注册与登录的密码计算进入现有凭据队列，受 `CROSSDESK_AUTH_*` 配额约束。登录失败计入密码失败限流器，来源为已验证设备，目标为 `account:<用户名>`，管理后台风险列表中操作类型显示为“Account login”；管理员的来源风险规则同样生效。账号不存在时仍执行一次等价哈希，不泄露用户名是否存在。未通过设备密钥验证的连接统一返回 `DEVICE_KEY_REQUIRED`。
+
+远控时，控制端以 `C-B` 身份发送不带密码的 `join_transmission`（`transmission_id` 为 `A` 或 `A@`）。若 B 已通过设备密钥验证、未被风险规则拦截，且 A 与 B 绑定在同一账号下，服务端直接放行，不读取 A 的密码、不占用凭据线程；否则保持原有 `PASSWORD_REQUIRED` 行为。被控端的“仅允许可信设备”等本地策略仍然生效。退出账号或设备被删除后立即失去免密能力，已建立的会话不受影响。
+
 ### 专用重连凭据
 
 本节仅适用于尚未绑定设备密钥的身份及未启用应用认证回调的客户端。
@@ -134,6 +151,7 @@ CLI 每次启动／新建连接发送 `{"type":"login","user_id":"cli"}`。成�
 | `CROSSDESK_AUTH_SOURCE_CAPACITY` | `256` | 同一已验证控制端 ID／未验证 IP 的未完成请求数，1–4096；防止单一来源占满队列 |
 | `CROSSDESK_AUTH_SOURCE_PER_MINUTE` | `60` | 每个已验证控制端 ID／未验证 IP 每分钟启动认证数，1–6000；未验证客户端共享 NAT 额度 |
 | `CROSSDESK_AUTH_TIMEOUT_SECONDS` | `600` | 接纳后的最大认证期限，15–900 秒 |
+| `CROSSDESK_ACCOUNT_REGISTRATION` | `1` | 是否允许桌面客户端自助注册账号，`0` 关闭；已有账号仍可登录 |
 | `CROSSDESK_ANNOUNCEMENT_INTERVAL_MS` | `250` | 公告队列两次发送之间的最短间隔，10–60000 毫秒。默认每秒最多发送 4 个目录分片或旧版变更通知。新版每片最多 32 条，缓存有效的重连设备直接跳过队列。 |
 
 新版设备在身份登录时携带 `announcement_sync_version=2` 及本机完整目录的 `catalog_id` 和 `catalog_revision`。两项匹配时没有后续公告流量。目录缺失或落后时，设备进入与公开公告变更共用的队列。每个分片只包含标题、时间、ID 和单条版本。用户打开详情时按 ID 和版本读取仍公开的正文。旧客户端继续使用分页接口。

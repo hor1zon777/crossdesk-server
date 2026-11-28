@@ -396,6 +396,24 @@ void DeviceDBManager::InitDB() {
       "CAST(strftime('%s','now') AS INTEGER) OR NOT EXISTS "
       "(SELECT 1 FROM devices WHERE devices.device_id=device_reconnect_credentials.device_id);",
       "initialize reconnect credentials");
+  ExecuteSchemaStatement(db_,
+      "CREATE TABLE IF NOT EXISTS accounts ("
+      "account_id INTEGER PRIMARY KEY AUTOINCREMENT,"
+      "username TEXT NOT NULL UNIQUE,"
+      "password_salt TEXT NOT NULL, password_hash TEXT NOT NULL,"
+      "created_at INTEGER NOT NULL);"
+      "CREATE TABLE IF NOT EXISTS account_devices ("
+      "device_id TEXT PRIMARY KEY, account_id INTEGER NOT NULL,"
+      "device_name TEXT NOT NULL DEFAULT '', bound_at INTEGER NOT NULL);"
+      "CREATE INDEX IF NOT EXISTS idx_account_devices_account "
+      "ON account_devices(account_id);"
+      // 设备身份被删除（保留期清理、管理员清理、注册回滚）时同步解除账号绑定。
+      "CREATE TRIGGER IF NOT EXISTS account_device_delete "
+      "AFTER DELETE ON devices BEGIN "
+      "DELETE FROM account_devices WHERE device_id=OLD.device_id; END;"
+      "DELETE FROM account_devices WHERE NOT EXISTS "
+      "(SELECT 1 FROM devices WHERE devices.device_id=account_devices.device_id);",
+      "initialize accounts");
 
   // Older cleanup retained credentials after deleting their presence. Their
   // offline age is unknown, so start a fallback retention period at migration.

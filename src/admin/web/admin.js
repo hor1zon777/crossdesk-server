@@ -1524,7 +1524,8 @@
     }
     function riskReason(item) {
       const labels = {device_login: 'Device login', remote_connection: 'Remote connection',
-        member_query: 'Member query', device_key_binding: 'Initial device key binding'};
+        member_query: 'Member query', device_key_binding: 'Initial device key binding',
+        account_login: 'Account login'};
       const operations = (item.operations || []).map(operation => t(labels[operation] || 'Unknown operation'));
       const notes = [];
       if (item.failures > 0) notes.push(operations.length

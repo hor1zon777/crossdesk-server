@@ -775,18 +775,7 @@ bool SignalNegotiation::join_transmission(websocketpp::connection_hdl hdl,
       return true;
     }
   }
-  if (password.empty() && ValidDeviceCredentials(transmission_id, password)) {
-    // Older desktops probe with ID@ to open their password dialog. This is
-    // not a password guess: never read the target record, spend a credential
-    // worker slot, or consume a failure budget for it.
-    SetFailure(failure, "PASSWORD_REQUIRED", "Password required");
-    send_msg_(hdl, failure);
-    return true;
-  }
-  AuthenticateDevice(
-      hdl, source_address, transmission_id, password, failure,
-      DeviceAuthLimiter::Operation::RemoteConnection, dispatch,
-      [this, hdl, transmission_id, user_id, request_id] {
+  auto admit_guest = [this, hdl, transmission_id, user_id, request_id] {
         std::string host_id =
             transmission_manager_->GetHostIdOfTransmission(transmission_id);
         websocketpp::connection_hdl host_hdl =
@@ -832,7 +821,30 @@ bool SignalNegotiation::join_transmission(websocketpp::connection_hdl hdl,
         if (recovery_) recovery_->Issue(transmission_id, host_id, user_id, hdl);
         AddConnectionIceConfig(message, host_id);
         send_msg_(host_hdl, message);
-      });
+      };
+  if (password.empty() && ValidDeviceCredentials(transmission_id, password)) {
+    // 同一账号下的设备免密码：控制端必须通过设备密钥验证，且未被管理员风控规则拦截。
+    const auto controller = transmission_manager_->GetVerifiedDeviceId(hdl);
+    if (!controller.empty() && user_id == "C-" + controller) {
+      const auto manual = device_db_manager_->PasswordRiskDelay(source_address, controller);
+      if (manual && *manual == 0 &&
+          device_db_manager_->SameAccount(controller, transmission_id)) {
+        LOG_INFO("[{}] joins [{}] through account authorization", user_id, transmission_id);
+        admit_guest();
+        return true;
+      }
+    }
+    // Older desktops probe with ID@ to open their password dialog. This is
+    // not a password guess: never read the target record, spend a credential
+    // worker slot, or consume a failure budget for it.
+    SetFailure(failure, "PASSWORD_REQUIRED", "Password required");
+    send_msg_(hdl, failure);
+    return true;
+  }
+  AuthenticateDevice(
+      hdl, source_address, transmission_id, password, failure,
+      DeviceAuthLimiter::Operation::RemoteConnection, dispatch,
+      std::move(admit_guest));
 
   return true;
 }

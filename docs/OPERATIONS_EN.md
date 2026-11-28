@@ -88,6 +88,23 @@ Desktop device login uses an Ed25519 challenge. Registration binds the public ke
 
 Controller sessions use this challenge protocol with `C-B` in both `user_id` and the signed transcript. The server verifies B's already-bound public key and associates B with that socket. `password_required` is false; controller sessions cannot register or migrate identities. Unsigned `C-B` login is rejected when B has a bound key. Upgrade the server before desktop clients; older clients using that bound ID or alias must upgrade. Unverified legacy/Web/CLI identities remain on IP-based budgets. MiniRTC continues to expose only generic signaling hooks; CrossDesk authentication stays in the application.
 
+### Accounts and password-free control within an account
+
+Accounts are available only on WSS connections authenticated with a device key (see above). They bind the connection's verified device ID B, never the `C-B` name or a source IP. The database adds `accounts` (lower-case usernames, Argon2id password digests) and `account_devices` (device → account; one account per device, up to 200 devices per account). Deleting a device identity (expiry or admin cleanup) removes its account binding through a trigger.
+
+Signaling messages (each may carry a `request_id` of at most 64 bytes, echoed in the response; failures return `status: "failed"` and an `error_code`):
+
+| Request | Fields | Notes |
+| --- | --- | --- |
+| `account_register` | `username`, `password`, optional `device_name` | Usernames are 3–32 characters of `[A-Za-z0-9_.@-]`, case-insensitive; passwords are 8–128 bytes. Success creates the account and binds the current device. Returns `REGISTRATION_DISABLED` when `CROSSDESK_ACCOUNT_REGISTRATION=0` |
+| `account_login` | `username`, `password`, optional `device_name` | Binds the current device to the account, replacing any earlier binding |
+| `account_logout` | — | Removes the current device's account binding |
+| `account_devices` | optional `device_name` | Returns `logged_in`, `username` and `devices[]` (`id`, `name`, `platform`, `version`, `online`, `self`) |
+
+Registration and login hashing use the existing credential queue and `CROSSDESK_AUTH_*` quotas. Failed logins count against the password failure limiter with the verified device as source and `account:<username>` as target; the dashboard shows them as "Account login". Administrator source rules also apply. Unknown usernames still perform one equivalent hash. Connections without device-key authentication receive `DEVICE_KEY_REQUIRED`.
+
+To connect, the controller sends `join_transmission` as `C-B` without a password (`transmission_id` is `A` or `A@`). If B is key-verified, not blocked by a risk rule, and A and B belong to the same account, the server admits the request without reading A's password or using a credential worker. Otherwise the existing `PASSWORD_REQUIRED` behavior applies. Host-side policies such as trusted-devices-only still apply. Signing out or deleting a device revokes password-free access immediately; established sessions are unaffected.
+
 ### Dedicated reconnect credentials
 
 Native clients opt in with `reconnect_version: 1` during registration or password login. A successful response includes `reconnect_token` (32 cryptographically random bytes encoded as 64 lowercase hexadecimal characters) and `reconnect_expires_at` (Unix seconds). Each device has at most one credential with an absolute 30-day lifetime. SQLite stores only its SHA-256 digest, allowing validation after server restarts. Clients that omit the opt-in retain the existing protocol.
@@ -119,6 +136,7 @@ Configure these options in `.env` and recreate the signaling container:
 | `CROSSDESK_AUTH_SOURCE_CAPACITY` | `256` | Outstanding requests per verified controller ID or unverified IP, 1–4096; prevents one source from filling the queue |
 | `CROSSDESK_AUTH_SOURCE_PER_MINUTE` | `60` | Starts per verified controller ID or unverified IP per minute, 1–6000; unverified clients share NAT quotas |
 | `CROSSDESK_AUTH_TIMEOUT_SECONDS` | `600` | Maximum accepted authentication lifetime, 15–900 seconds |
+| `CROSSDESK_ACCOUNT_REGISTRATION` | `1` | Allow desktop clients to register accounts, `0` disables; existing accounts can still sign in |
 | `CROSSDESK_ANNOUNCEMENT_INTERVAL_MS` | `250` | Minimum interval between catalog pages or legacy notifications, 10–60000 ms. The default sends up to four per second. Each v2 page contains up to 32 metadata entries. Reconnects with a current catalog skip the queue. |
 
 Identity peers opt in at login with `announcement_sync_version=2`. Matching `catalog_id` and `catalog_revision` values skip announcement traffic on reconnect. Devices with missing or outdated catalogs share the publication queue. Each page carries titles, timestamps, IDs and item revisions. Opening a detail requests the published body by ID and revision. Older clients continue to use the paged list.

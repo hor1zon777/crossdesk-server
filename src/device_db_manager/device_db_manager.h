@@ -77,6 +77,30 @@ struct RemoteControlSessionInfo {
   nlohmann::json guest_routes = nlohmann::json::object();
 };
 
+// 账号：用户名统一小写存储，密码复用设备密码的 Argon2id 记录格式。
+struct AccountRecord {
+  int64_t account_id = 0;
+  std::string username;
+  DevicePasswordRecord password;
+};
+
+// 设备当前绑定的账号；绑定只能由通过设备密钥验证的连接建立。
+struct DeviceAccount {
+  int64_t account_id = 0;
+  std::string username;
+};
+
+struct AccountDeviceInfo {
+  std::string device_id;
+  std::string device_name;
+  std::string client_platform;
+  std::string client_version;
+  bool online = false;
+  int64_t bound_at = 0;
+};
+
+enum class AccountCreateResult { Created, Exists, Failed };
+
 struct RetentionCleanupResult {
   size_t devices = 0;
   size_t associations = 0;
@@ -206,6 +230,23 @@ class DeviceDBManager {
       const std::string& platform = "", const std::string& version = "");
   std::vector<std::pair<std::string, bool>> BatchQueryOnline(
       const std::vector<std::string>& device_ids);
+  // 账号。所有账号写操作都在调用方完成密码校验之后进行。
+  static constexpr size_t kMaxAccountDevices = 200;
+  std::optional<AccountRecord> ReadAccount(const std::string& username);
+  AccountCreateResult CreateAccount(const std::string& username,
+                                    const DevicePasswordRecord& record,
+                                    int64_t* account_id = nullptr);
+  // 将持久设备绑定到账号（替换旧绑定）；账号设备数超限时返回 false。
+  bool BindAccountDevice(int64_t account_id, const std::string& device_id,
+                         const std::string& device_name);
+  bool UnbindAccountDevice(const std::string& device_id);
+  bool UpdateAccountDeviceName(const std::string& device_id,
+                               const std::string& device_name);
+  std::optional<DeviceAccount> ReadDeviceAccount(const std::string& device_id);
+  // 两个不同的持久设备绑定在同一账号下时返回 true。
+  bool SameAccount(const std::string& device_a, const std::string& device_b);
+  std::vector<AccountDeviceInfo> ListAccountDevices(int64_t account_id);
+
   bool SetUserDevices(const std::string& user_id,
                       const std::vector<std::string>& device_ids);
   std::vector<std::string> GetUserDevices(const std::string& user_id);

@@ -216,6 +216,131 @@ int main() {
 
   }
 
+  // 账号：注册、登录、设备列表、同账号免密加入、退出与设备删除。
+  {
+    DeviceDBManager db(db_path.string());
+    const auto host = db.AddDevice("", "");
+    const auto controller = db.AddDevice("", "");
+    const auto stranger = db.AddDevice("", "");
+    auto transmission = std::make_shared<TransmissionManager>();
+    SignalNegotiation negotiation(transmission, &db);
+    std::vector<json> sent;
+    negotiation.SetSendMsgCallback(
+        [&](websocketpp::connection_hdl, json message) { sent.push_back(message); });
+
+    auto host_connection = std::make_shared<int>(11);
+    websocketpp::connection_hdl host_hdl(host_connection);
+    transmission->BindUserToWsHandle(host.device_id, host_hdl, host.device_id);
+    transmission->BindHostToTransmission(host.device_id, host.device_id);
+    auto controller_connection = std::make_shared<int>(12);
+    websocketpp::connection_hdl controller_hdl(controller_connection);
+    const auto controller_user = "C-" + controller.device_id;
+    transmission->BindUserToWsHandle(controller_user, controller_hdl, controller.device_id);
+    auto stranger_connection = std::make_shared<int>(13);
+    websocketpp::connection_hdl stranger_hdl(stranger_connection);
+    const auto stranger_user = "C-" + stranger.device_id;
+    transmission->BindUserToWsHandle(stranger_user, stranger_hdl, stranger.device_id);
+    auto legacy_connection = std::make_shared<int>(14);
+    websocketpp::connection_hdl legacy_hdl(legacy_connection);
+    transmission->BindUserToWsHandle("C-legacy", legacy_hdl);
+
+    auto request = [&](websocketpp::connection_hdl hdl, json message) {
+      sent.clear();
+      negotiation.account_request(hdl, message);
+      return sent.size() == 1 ? sent[0] : json();
+    };
+    auto join = [&](websocketpp::connection_hdl hdl, const std::string& user) {
+      sent.clear();
+      negotiation.join_transmission(hdl, {{"type", "join_transmission"},
+                                          {"user_id", user},
+                                          {"transmission_id", host.device_id + "@"}});
+      return sent.size() == 1 ? sent[0] : json();
+    };
+
+    auto reply = request(legacy_hdl, {{"type", "account_login"}, {"username", "alice"},
+                                      {"password", "password123"}});
+    expect(reply.value("error_code", "") == "DEVICE_KEY_REQUIRED",
+           "accounts require a key-verified connection");
+
+    reply = request(controller_hdl, {{"type", "account_register"}, {"request_id", "r1"},
+                                     {"username", "Alice"}, {"password", "short"}});
+    expect(reply.value("error_code", "") == "INVALID_PASSWORD",
+           "registration rejects short passwords");
+
+    reply = request(controller_hdl, {{"type", "account_register"}, {"request_id", "r2"},
+                                     {"username", "Alice"}, {"password", "password123"},
+                                     {"device_name", "Laptop\n"}});
+    expect(reply.value("status", "") == "success" && reply.value("username", "") == "alice" &&
+               reply.value("request_id", "") == "r2",
+           "registration succeeds with a normalized username");
+
+    reply = request(stranger_hdl, {{"type", "account_register"}, {"username", "ALICE"},
+                                   {"password", "password123"}});
+    expect(reply.value("error_code", "") == "ACCOUNT_EXISTS",
+           "usernames are unique regardless of case");
+
+    reply = join(controller_hdl, controller_user);
+    expect(reply.value("error_code", "") == "PASSWORD_REQUIRED",
+           "a host outside the account still requires a password");
+
+    reply = request(host_hdl, {{"type", "account_login"}, {"username", "alice"},
+                               {"password", "wrong-password"}});
+    expect(reply.value("error_code", "") == "AUTHENTICATION_FAILED",
+           "account login rejects a wrong password");
+    reply = request(host_hdl, {{"type", "account_login"}, {"username", "nobody"},
+                               {"password", "password123"}});
+    expect(reply.value("error_code", "") == "AUTHENTICATION_FAILED",
+           "unknown usernames fail like wrong passwords");
+    reply = request(host_hdl, {{"type", "account_login"}, {"username", "alice"},
+                               {"password", "password123"}, {"device_name", "Desktop"}});
+    expect(reply.value("status", "") == "success", "account login succeeds");
+
+    reply = request(controller_hdl, {{"type", "account_devices"}});
+    bool found_self = false, found_host = false;
+    for (const auto& device : reply.value("devices", json::array())) {
+      if (device.value("id", "") == controller.device_id)
+        found_self = device.value("self", false) && device.value("name", "") == "Laptop";
+      if (device.value("id", "") == host.device_id)
+        found_host = !device.value("self", true) && device.value("name", "") == "Desktop";
+    }
+    expect(reply.value("logged_in", false) && reply.value("username", "") == "alice" &&
+               reply["devices"].size() == 2 && found_self && found_host,
+           "account device list contains both devices");
+
+    reply = join(controller_hdl, controller_user);
+    expect(reply.value("type", "") == "user_join_transmission" &&
+               reply.value("status", "") == "success" &&
+               reply.value("user_id", "") == controller_user,
+           "same-account controller joins without a password");
+
+    reply = join(stranger_hdl, stranger_user);
+    expect(reply.value("error_code", "") == "PASSWORD_REQUIRED",
+           "a controller outside the account still requires a password");
+
+    reply = request(stranger_hdl, {{"type", "account_devices"}});
+    expect(reply.value("status", "") == "success" && !reply.value("logged_in", true) &&
+               reply["devices"].empty(),
+           "devices without an account see an empty list");
+
+    reply = request(host_hdl, {{"type", "account_logout"}});
+    expect(reply.value("status", "") == "success", "account logout succeeds");
+    reply = join(controller_hdl, controller_user);
+    expect(reply.value("error_code", "") == "PASSWORD_REQUIRED",
+           "signing out revokes password-free access");
+
+    expect(db.ReadDeviceAccount(controller.device_id).has_value(),
+           "controller remains bound before deletion");
+    db.RemoveDevice(controller.device_id);
+    expect(!db.ReadDeviceAccount(controller.device_id).has_value(),
+           "deleting a device removes its account binding");
+
+    negotiation.SetAccountRegistrationEnabled(false);
+    reply = request(stranger_hdl, {{"type", "account_register"}, {"username", "bob"},
+                                   {"password", "password123"}});
+    expect(reply.value("error_code", "") == "REGISTRATION_DISABLED",
+           "registration can be disabled");
+  }
+
   std::filesystem::remove(db_path);
 
   if (failures > 0) {
