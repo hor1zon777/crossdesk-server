@@ -4,6 +4,7 @@
  * Copyright (c) 2025 by DI JUNKUN, All Rights Reserved.
  */
 
+#include <cctype>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
@@ -55,6 +56,18 @@ std::string Env(const char* name) {
   return raw ? raw : "";
 }
 
+// CROSSDESK_TLS：1 / true / yes / on 开启，0 / false / no / off / 空 关闭（默认）。
+bool ParseTlsFlag(std::string value) {
+  for (auto& ch : value)
+    ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+  if (value.empty() || value == "0" || value == "false" || value == "no" ||
+      value == "off")
+    return false;
+  if (value == "1" || value == "true" || value == "yes" || value == "on")
+    return true;
+  throw std::invalid_argument("CROSSDESK_TLS must be 0 or 1: " + value);
+}
+
 void PrintUsage(const char* program) {
   std::cout
       << "CrossDesk Server " << CROSSDESK_SERVER_VERSION << "\n\n"
@@ -65,9 +78,9 @@ void PrintUsage(const char* program) {
       << "选项:\n"
       << "  -c, --config <文件>   加载 dotenv 格式配置；默认读取当前目录的 "
       << kDefaultConfigFile << "（存在时）\n"
-      << "  -p, --port <端口>     WSS / HTTPS 端口（默认 CROSSDESK_SERVER_PORT 或 "
+      << "  -p, --port <端口>     信令 / 管理后台端口（默认 CROSSDESK_SERVER_PORT 或 "
       << kDefaultPort << "）\n"
-      << "      --data-dir <目录> 证书与数据库目录（默认 CROSSDESK_DATA_DIR 或 "
+      << "      --data-dir <目录> 数据库与证书目录（默认 CROSSDESK_DATA_DIR 或 "
       << kDefaultDataDir << "）\n"
       << "      --log-dir <目录>  日志目录（默认 CROSSDESK_LOG_DIR 或 "
       << kDefaultLogDir << "）\n"
@@ -75,7 +88,8 @@ void PrintUsage(const char* program) {
       << "      --generate-certs  在指定目录生成一套新证书（用于轮换），不覆盖已有文件\n"
       << "  -v, --version         显示版本\n"
       << "  -h, --help            显示帮助\n\n"
-      << "首次启动会自动创建目录，并按 EXTERNAL_IP 生成自签名证书。\n";
+      << "默认以明文 WS / HTTP 监听，由前置反向代理负责 HTTPS；\n"
+      << "设置 CROSSDESK_TLS=1 后改为 WSS / HTTPS，首次启动按 EXTERNAL_IP 生成自签名证书。\n";
 }
 
 struct Options {
@@ -172,8 +186,10 @@ int RunServer(Options options) {
       FirstNonEmpty({options.data_dir, Env("CROSSDESK_DATA_DIR"), kDefaultDataDir}),
       FirstNonEmpty({options.log_dir, Env("CROSSDESK_LOG_DIR"), kDefaultLogDir}));
 
+  const bool tls_enabled = ParseTlsFlag(Env("CROSSDESK_TLS"));
+
   // 证书生成可能耗时数秒，先于日志初始化完成，失败时直接报错退出。
-  const auto prepared = bootstrap::PrepareRuntime(paths);
+  const auto prepared = bootstrap::PrepareRuntime(paths, tls_enabled);
 
   InitLogger(paths.log_dir);
   g_logger_ready = true;
@@ -187,7 +203,7 @@ int RunServer(Options options) {
   if (prepared.prepared_coturn_log_dir)
     LOG_INFO("Prepared Coturn log directory under {}", paths.log_dir);
 
-  SignalServer s(port, paths.certs_dir, paths.db_path);
+  SignalServer s(port, paths.certs_dir, paths.db_path, tls_enabled);
   s.Run();
   return 0;
 }

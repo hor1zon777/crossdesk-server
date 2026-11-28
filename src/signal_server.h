@@ -32,12 +32,17 @@
 #include "retention_policy.h"
 #include "session_recovery.h"
 #include "credential_queue.h"
+#include "dual_socket.h"
 #include "signal_negotiation.h"
+#include "trusted_proxies.h"
 
 using nlohmann::json;
 
-struct SignalServerConfig : websocketpp::config::asio_tls {
-  struct transport_config : websocketpp::config::asio_tls::transport_config {
+// 传输层使用 dual_socket：启用 TLS 时为 WSS / HTTPS，否则为明文 WS / HTTP
+// （由前置反向代理负责 TLS）。
+struct SignalServerConfig : websocketpp::config::asio {
+  struct transport_config : websocketpp::config::asio::transport_config {
+    typedef dual_socket::endpoint socket_type;
     static const long timeout_socket_shutdown = 1500;
     static const long timeout_socket_post_init = 10000;
   };
@@ -51,7 +56,9 @@ typedef websocketpp::lib::shared_ptr<websocketpp::lib::asio::ssl::context>
 class SignalServer {
  public:
   SignalServer();
-  SignalServer(uint16_t port, std::string certs_dir, std::string db_path);
+  // tls_enabled 为 false 时 certs_dir 不会被读取。
+  SignalServer(uint16_t port, std::string certs_dir, std::string db_path,
+               bool tls_enabled);
   ~SignalServer();
 
   bool OnOpen(websocketpp::connection_hdl hdl);
@@ -69,7 +76,12 @@ class SignalServer {
   struct ConnectionState {
     uint64_t id = 0;
     websocketpp::connection_hdl handle;
-    std::string source_address;  // Set before publication; transport peer IP.
+    // Client IP. Starts as the transport peer; for trusted proxies it is
+    // replaced from forwarding headers on the network thread before the
+    // first message or HTTP request is handed to a worker.
+    std::string source_address;
+    std::string handshake_source;  // Key in handshake_sources_; empty if exempt.
+    bool via_trusted_proxy = false;
     std::string device_id;  // Accessed only on the network thread.
     Clock::time_point accepted = Clock::now(), last_heartbeat = accepted;
     bool opened = false, authenticated = false, handshake_pending = true;
@@ -127,6 +139,8 @@ class SignalServer {
                        websocketpp::close::status::value code);
   void ScheduleMaintenance();
   void ReloadTlsContext();
+  void ResolveForwardedSource(ConnectionState& state,
+                              const server::connection_ptr& con);
   void ProcessMessage(websocketpp::connection_hdl hdl, const json& message,
                       const std::shared_ptr<ConnectionState>& state);
   void DispatchMessage(websocketpp::connection_hdl hdl, json message,
@@ -156,6 +170,8 @@ class SignalServer {
   server server_;
   uint16_t port_;
   std::string certs_dir_;
+  const bool tls_enabled_;
+  TrustedProxies trusted_proxies_;
   // Only the network thread touches the endpoint and the connection map.
   std::map<websocketpp::connection_hdl, std::shared_ptr<ConnectionState>,
            std::owner_less<websocketpp::connection_hdl>>

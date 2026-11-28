@@ -100,6 +100,8 @@ jobs:
         run: |
           xmake b --root -y bootstrap_test
           xmake r --root bootstrap_test
+          xmake b --root -y trusted_proxies_test
+          xmake r --root trusted_proxies_test
 
       - name: Prepare ${{ matrix.arch }} artifact
         shell: bash

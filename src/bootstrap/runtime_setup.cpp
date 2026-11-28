@@ -135,13 +135,14 @@ RuntimePaths ResolvePaths(const std::string& data_dir,
           (data / "db" / "crossdesk-server.db").string()};
 }
 
-PrepareResult PrepareRuntime(const RuntimePaths& paths) {
+PrepareResult PrepareRuntime(const RuntimePaths& paths, bool tls_enabled) {
   PrepareResult result;
-  CreateDirectory(paths.certs_dir);
   CreateDirectory(fs::path(paths.db_path).parent_path());
   CreateDirectory(paths.log_dir);
   result.prepared_coturn_log_dir = PrepareCoturnLogDir(paths.log_dir);
+  if (!tls_enabled) return result;
 
+  CreateDirectory(paths.certs_dir);
   if (!CertificatesPresent(paths.certs_dir)) {
     const auto host = Env("EXTERNAL_IP");
     if (host.empty())
@@ -166,7 +167,7 @@ std::string BuildConfigTemplate() {
   t += "# 进程环境变量优先于本文件中的同名配置。\n\n";
 
   t += "# ---- 必填 ----\n";
-  t += "# 公网 IP：用于自动生成证书和默认 STUN/TURN 地址（公网 IP 直接在网卡上时与 INTERNAL_IP 相同）。\n";
+  t += "# 公网 IP：用于默认 STUN/TURN 地址及 TLS 自签名证书（公网 IP 直接在网卡上时与 INTERNAL_IP 相同）。\n";
   t += "EXTERNAL_IP=\n";
   t += "# Coturn 监听和中继使用的本机网卡 IP（自动探测，请核对）。\n";
   t += "INTERNAL_IP=" + internal_ip + "\n\n";
@@ -175,10 +176,15 @@ std::string BuildConfigTemplate() {
   t += "CROSSDESK_SERVER_PORT=9099\n";
   t += "CROSSDESK_DATA_DIR=/var/lib/crossdesk\n";
   t += "CROSSDESK_LOG_DIR=/var/log/crossdesk\n";
+  t += "# 内置 TLS（WSS / HTTPS）：0 关闭（默认，以明文 WS / HTTP 监听，由反向代理负责 HTTPS），\n";
+  t += "# 1 开启（首次启动按 EXTERNAL_IP 在 <数据目录>/certs 生成自签名证书）。\n";
+  t += "CROSSDESK_TLS=0\n";
+  t += "# 受信反向代理 IP / CIDR（逗号分隔）：来自这些地址的请求按 X-Forwarded-For / X-Real-IP 识别真实客户端 IP。\n";
+  t += "CROSSDESK_TRUSTED_PROXIES=127.0.0.1,::1\n";
   t += "# 允许桌面端自助注册账号（1 开启，0 关闭）。\n";
   t += "CROSSDESK_ACCOUNT_REGISTRATION=1\n\n";
 
-  t += "# ---- 管理后台：https://<EXTERNAL_IP>:<端口>/admin ，两项都留空则关闭 ----\n";
+  t += "# ---- 管理后台：<反向代理地址>/admin（CROSSDESK_TLS=1 时为 https://<EXTERNAL_IP>:<端口>/admin），两项都留空则关闭 ----\n";
   t += "ADMIN_USERNAME=admin\n";
   t += "ADMIN_PASSWORD=" + RandomPassword(20) + "\n\n";
 

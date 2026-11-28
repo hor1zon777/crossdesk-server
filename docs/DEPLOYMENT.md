@@ -2,7 +2,7 @@
 
 [返回项目首页](../README.md) · [English](DEPLOYMENT_EN.md)
 
-[单文件部署](#single-binary) · [Docker 部署](#运行服务) · [ICE 节点](#ice) · [证书与客户端](#clients) · [状态接口](#stats) · [源码构建](#build)
+[单文件部署](#single-binary) · [Docker 部署](#运行服务) · [ICE 节点](#ice) · [反向代理](#reverse-proxy) · [客户端与证书](#clients) · [状态接口](#stats) · [源码构建](#build)
 
 <a id="single-binary"></a>
 
@@ -10,7 +10,7 @@
 
 > 第一次部署建议直接按 [二进制部署教程](BINARY_DEPLOYMENT.md) 逐步操作，本节为参考摘要。
 
-`crossdesk_server` 是自包含的单个可执行文件：管理后台页面已内嵌，首次启动会自动创建数据 / 日志目录、按 `EXTERNAL_IP` 生成自签名证书并初始化数据库，不需要额外脚本、`openssl` 命令或 SQLite 运行库。发布的 Linux 二进制只依赖 glibc（Ubuntu 22.04 / Debian 12 及更新的发行版可直接运行）。
+`crossdesk_server` 是自包含的单个可执行文件：管理后台页面已内嵌，首次启动会自动创建数据 / 日志目录并初始化数据库，不需要额外脚本、`openssl` 命令或 SQLite 运行库。内置 TLS 默认**关闭**（`CROSSDESK_TLS=0`），服务只监听明文 WS / HTTP，对外的 `wss://` / `https://` 由你的[反向代理](#reverse-proxy)提供；设置 `CROSSDESK_TLS=1` 才会启用 WSS / HTTPS 并按 `EXTERNAL_IP` 自动生成自签名证书。发布的 Linux 二进制只依赖 glibc（Ubuntu 22.04 / Debian 12 及更新的发行版可直接运行）。
 
 ### 1. 下载并生成配置
 
@@ -25,7 +25,7 @@ sudo mkdir -p /etc/crossdesk
 sudo crossdesk_server --init-config /etc/crossdesk/crossdesk.env
 ```
 
-`--init-config` 会生成权限为 `0600` 的配置文件，自动填入随机的 `COTURN_AUTH_SECRET`、`COTURN_STATELESS_NONCE_SECRET` 和管理后台密码 `ADMIN_PASSWORD`，并探测本机地址写入 `INTERNAL_IP`。编辑该文件，**填写 `EXTERNAL_IP`（公网 IP）**并核对 `INTERNAL_IP`。不带文件参数时模板输出到标准输出；已存在的文件不会被覆盖。
+`--init-config` 会生成权限为 `0600` 的配置文件，自动填入随机的 `COTURN_AUTH_SECRET`、`COTURN_STATELESS_NONCE_SECRET` 和管理后台密码 `ADMIN_PASSWORD`，并探测本机地址写入 `INTERNAL_IP`；模板中还包含 `CROSSDESK_TLS=0` 与 `CROSSDESK_TRUSTED_PROXIES=127.0.0.1,::1`。编辑该文件，**填写 `EXTERNAL_IP`（公网 IP）**并核对 `INTERNAL_IP`。不带文件参数时模板输出到标准输出；已存在的文件不会被覆盖。
 
 ### 2. 启动
 
@@ -36,13 +36,15 @@ sudo crossdesk_server --config /etc/crossdesk/crossdesk.env
 | 参数 | 说明 |
 | --- | --- |
 | `-c, --config <文件>` | 加载 dotenv 格式配置；未指定时依次尝试 `CROSSDESK_CONFIG` 环境变量和当前目录的 `crossdesk.env` |
-| `-p, --port <端口>` | WSS / HTTPS 端口；也可用 `CROSSDESK_SERVER_PORT`，均未设置时为 `9090`（生成的模板为 `9099`） |
-| `--data-dir <目录>` | 证书与数据库目录；也可用 `CROSSDESK_DATA_DIR`，默认 `/var/lib/crossdesk` |
+| `-p, --port <端口>` | 信令端口（默认明文 WS / HTTP，`CROSSDESK_TLS=1` 时为 WSS / HTTPS）；也可用 `CROSSDESK_SERVER_PORT`，均未设置时为 `9090`（生成的模板为 `9099`） |
+| `--data-dir <目录>` | 数据库目录（`CROSSDESK_TLS=1` 时含证书）；也可用 `CROSSDESK_DATA_DIR`，默认 `/var/lib/crossdesk` |
 | `--log-dir <目录>` | 日志目录；也可用 `CROSSDESK_LOG_DIR`，默认 `/var/log/crossdesk` |
-| `--generate-certs <IP或域名> <目录>` | 在指定目录生成一套新证书（用于[轮换](#certificate-rotation)），不覆盖已有文件 |
+| `--generate-certs <IP或域名> <目录>` | 在指定目录生成一套新证书（仅用于 `CROSSDESK_TLS=1` 的[轮换](#certificate-rotation)），不覆盖已有文件 |
 | `--init-config [文件]` | 生成带随机密钥的配置模板 |
 
 优先级：命令行参数 > 进程环境变量 > 配置文件 > 默认值。配置项与 [`.env.example`](../.env.example) 完全相同，同一份文件也可以直接作为 Compose 的 `.env` 使用。以普通用户运行时，把 `--data-dir` / `--log-dir` 指向有写权限的目录即可。
+
+启动后服务在 `CROSSDESK_SERVER_PORT` 上提供明文 WS / HTTP，请继续按[反向代理](#reverse-proxy)配置 HTTPS 入口；不想使用反代时，在配置中设置 `CROSSDESK_TLS=1` 改用内置 TLS。
 
 ### 3. 注册为 systemd 服务
 
@@ -94,7 +96,7 @@ no-multicast-peers
 
 客户端只使用 `stun:` / `turn:`（UDP / TCP），因此这里关闭了 TLS / DTLS 监听，Coturn 无需读取服务端私钥。保存后执行 `sudo systemctl enable coturn && sudo systemctl restart coturn`。也可以只用 Docker 运行 Coturn，参见 [compose.yaml](../compose.yaml) 中的 `coturn` 服务。
 
-防火墙与云安全组需要放通的端口见[下文](#3-放通端口并启动)。随后按[证书与客户端连接](#clients)分发 `${CROSSDESK_DATA_DIR}/certs/api.crossdesk.cn_root.crt` 并配置客户端。
+防火墙与云安全组需要放通的端口见[下文](#3-放通端口并启动)。随后按[反向代理](#reverse-proxy)配置 HTTPS 入口，再按[客户端连接](#clients)配置客户端（`CROSSDESK_TLS=1` 时还需分发 `${CROSSDESK_DATA_DIR}/certs/api.crossdesk.cn_root.crt`）。
 
 <a id="运行服务"></a>
 
@@ -125,14 +127,16 @@ Release 附件中的 `env.example` 已固定对应镜像 tag。源码仓库中�
 | 配置 | 用途 / 默认值 |
 | --- | --- |
 | `CROSSDESK_IMAGE` | 使用与部署文件配套的固定发布 tag |
-| `EXTERNAL_IP` | 公网 IP，用于默认 TURN 地址与自动证书生成 |
+| `EXTERNAL_IP` | 公网 IP，用于默认 STUN / TURN 地址；`CROSSDESK_TLS=1` 时还用于自动证书生成 |
 | `INTERNAL_IP` | Coturn 监听和中继使用的本机网卡 IP |
-| `CROSSDESK_SERVER_PORT` | WSS / HTTPS 共用端口，Compose 默认 `9099` |
+| `CROSSDESK_SERVER_PORT` | 信令 / 状态接口 / 管理后台共用端口，Compose 默认 `9099`；默认明文 WS / HTTP |
+| `CROSSDESK_TLS` | 内置 TLS 开关，默认 `0`：明文 WS / HTTP，由[反向代理](#reverse-proxy)提供 `wss://` / `https://`；`1` / `true` / `yes` / `on`：服务直接提供 WSS / HTTPS 并生成自签名证书；`0` / `false` / `no` / `off` / 留空：关闭；其他值会使启动失败 |
+| `CROSSDESK_TRUSTED_PROXIES` | 可信反向代理的 IP 或 CIDR，逗号或空格分隔，默认 `127.0.0.1,::1`；设为空表示不信任任何代理。详见[反向代理](#reverse-proxy) |
 | `COTURN_PORT` | STUN / TURN 端口，默认 `3478` |
 | `MIN_PORT` / `MAX_PORT` | TURN 媒体端口范围，默认 `50000`–`60000` |
 | `COTURN_AUTH_SECRET` | 信令服务与 Coturn 共享的签名密钥，不填入客户端 |
 | `COTURN_STATELESS_NONCE_SECRET` | 独立的 nonce 密钥，生成后持久保存 |
-| `CROSSDESK_DATA_DIR` | 数据与证书的宿主机目录，默认 `/var/lib/crossdesk` |
+| `CROSSDESK_DATA_DIR` | 数据（`CROSSDESK_TLS=1` 时含证书）的宿主机目录，默认 `/var/lib/crossdesk` |
 | `CROSSDESK_LOG_DIR` | 业务日志的宿主机目录，默认 `/var/log/crossdesk` |
 
 使用 `--init-config` 生成的 `.env` 已包含两个密钥；手动填写时，分别运行两次下面的命令，将两个不同的输出填入上述两个密钥字段：
@@ -152,7 +156,8 @@ openssl rand -hex 32
 
 | 端口 | 协议 | 用途 |
 | --- | --- | --- |
-| `CROSSDESK_SERVER_PORT`，默认 `9099` | TCP | WSS、状态接口与管理后台 |
+| `443`（反向代理） | TCP | 对外的 WSS、状态接口与管理后台，由反向代理监听 |
+| `CROSSDESK_SERVER_PORT`，默认 `9099` | TCP | 信令端口；默认明文，**只让反向代理访问，不要放通到公网**；仅 `CROSSDESK_TLS=1` 时才需对外放通 |
 | `COTURN_PORT`，默认 `3478` | TCP / UDP | STUN / TURN |
 | `MIN_PORT`–`MAX_PORT`，默认 `50000`–`60000` | UDP | TURN 中继媒体 |
 
@@ -165,7 +170,9 @@ sudo docker compose up -d --no-build
 sudo docker compose ps
 ```
 
-`crossdesk_server` 会首次生成证书并创建数据库；`crossdesk_coturn` 等待证书文件就绪后启动。Compose 的健康检查只确认密钥和证书文件存在，还需通过下文的状态接口及实际客户端连接验证服务。
+`crossdesk_server` 首次启动会创建数据库（`CROSSDESK_TLS=1` 时同时生成证书）。Coturn 容器不再挂载证书，以 `--no-tls --no-dtls` 运行，与二进制部署一致；客户端只使用 UDP / TCP 的 `turn:`，从未接受过 `turns:`。Compose 的健康检查只确认密钥存在（开启 TLS 时另需证书文件存在），还需通过下文的状态接口及实际客户端连接验证服务。
+
+> **升级提示：** 旧版始终启用内置 TLS，新版默认关闭。用旧 `.env` 升级 Compose 部署前，必须先在 `.env` 中添加 `CROSSDESK_TLS=1`，否则服务会切换为明文 WS / HTTP，原有客户端将无法连接；确认要迁移到反向代理后再改为 `0`。一键安装脚本升级时会在配置缺少 `CROSSDESK_TLS` 时自动写入 `CROSSDESK_TLS=1`，无需手动处理。
 
 本文连接示例均使用 Compose 默认端口 **9099**；如果修改了端口，后续 URL 和客户端配置也要一起修改。直接运行二进制且不传端口参数时，程序默认使用 **9090**。
 
@@ -185,13 +192,98 @@ CROSSDESK_ICE_SERVERS='[{"urls":["stun:203.0.113.10:3478"]},{"urls":["turn:203.0
 
 上报 `ice_config_version: 1` 的客户端接收带有效期的完整会话配置，替代本地 ICE 列表；服务端同时保留旧临时 TURN 凭据以兼容相应旧客户端。备用 STUN / TURN 也应在这里配置，让原生端和 Web 使用相同节点。修改 `.env` 后重新创建信令容器；改地址不会迁移已建立的媒体路径。
 
+<a id="reverse-proxy"></a>
+
+## 反向代理（HTTPS / WSS）
+
+默认 `CROSSDESK_TLS=0` 时，服务只监听明文 WS / HTTP。公网访问请经过你自己的 HTTPS 反向代理（nginx、Caddy 等）：由代理持有域名证书（如 Let's Encrypt）并终结 TLS，再转发到 `http://127.0.0.1:9099`（替换为实际的 `CROSSDESK_SERVER_PORT`）。信令 WebSocket、`/stats`、`/api/stats` 和 `/admin` 共用同一端口，一个 `location /` 即可。
+
+### nginx
+
+```nginx
+# 放在 http 上下文（例如 conf.d/ 下的文件顶部）
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      close;
+}
+
+server {
+    listen 443 ssl;
+    server_name crossdesk.example.com;
+
+    ssl_certificate     /etc/letsencrypt/live/crossdesk.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/crossdesk.example.com/privkey.pem;
+
+    location / {
+        proxy_pass http://127.0.0.1:9099;
+        proxy_http_version 1.1;
+
+        # WebSocket 升级
+        proxy_set_header Upgrade    $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+
+        proxy_set_header Host            $host;
+        proxy_set_header X-Real-IP       $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+
+        # 空闲的 WebSocket 连接不要被代理过早断开
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+    }
+}
+```
+
+### Caddy
+
+```caddyfile
+crossdesk.example.com {
+    reverse_proxy 127.0.0.1:9099
+}
+```
+
+Caddy 自动申请证书、转发 WebSocket 并附加 `X-Forwarded-For`，默认配置即可。
+
+### 可信代理与真实客户端 IP
+
+服务端按 TCP 对端地址判断连接是否来自可信代理。对端在 `CROSSDESK_TRUSTED_PROXIES`（逗号或空格分隔的 IP / CIDR，默认 `127.0.0.1,::1`）中时，限流、登录风控和日志使用的客户端 IP 取自 `X-Forwarded-For`（从右向左跳过可信代理）；没有该头时取 `X-Real-IP`。**来自其他地址的连接不会采信这些请求头**，伪造无效。
+
+- 这类连接同时**不受**单来源握手准入限制（`CROSSDESK_HANDSHAKE_SOURCE_*`）约束，全局限制仍然生效。
+- 代理运行在 Docker 容器中或另一台主机时，需要把它的地址 / 网段加入列表，例如 `CROSSDESK_TRUSTED_PROXIES=127.0.0.1,::1,172.16.0.0/12`；否则所有请求都会被当作代理本机的 IP，共享同一份来源额度。
+- 设为空表示不信任任何代理，所有连接按 TCP 对端 IP 计算。
+
+### 端口与防火墙
+
+信令端口只需要让反向代理访问：防火墙与云安全组放通代理的 `443/TCP`，**不要把明文信令端口（默认 `9099`）暴露到公网**。管理后台的登录 Cookie 带 `Secure` 标志，必须经 HTTPS 访问 `https://<反代域名>/admin`，直接用 `http://IP:端口/admin` 登录无法保持会话。
+
+### 升级与回退
+
+旧版始终启用内置 TLS，新版默认关闭：
+
+- 一键安装脚本升级时，若配置中没有 `CROSSDESK_TLS`，会写入 `CROSSDESK_TLS=1` 保持原行为，客户端无需任何改动。
+- Docker Compose 用户需自行在 `.env` 中添加 `CROSSDESK_TLS=1`，否则服务会切换为明文模式。
+- 想改用反向代理时，部署好代理并让客户端指向代理域名后，再把 `CROSSDESK_TLS` 改为 `0` 并重启。
+
 <a id="clients"></a>
 
-## 证书与客户端连接
+## 客户端连接与证书
 
-### 信任自己的服务器证书
+默认（`CROSSDESK_TLS=0`）下，客户端连接[反向代理](#reverse-proxy)的域名，证书由代理管理；代理使用公共受信任证书（如 Let's Encrypt）时，客户端**无需导入任何根证书**。以下“信任自己的服务器证书”和“更换旧版自动生成的证书”仅适用于 `CROSSDESK_TLS=1`。
 
-默认文件位于 `${CROSSDESK_DATA_DIR}/certs/`：
+### 配置控制端与被控端
+
+1. 在桌面端打开 **设置 → 常规 → 自建服务配置**。
+2. 填写反向代理的域名及端口（通常为 `443`；`CROSSDESK_TLS=1` 时填 `EXTERNAL_IP` 与信令端口 `9099`），确认后返回。地址不带协议和路径；当前版本由服务端下发 TURN 地址，无需单独填写 TURN 端口。
+3. 勾选 **自建服务配置**，点击设置窗口的 **保存**。控制端与被控端使用同一套服务。
+4. 重新连接客户端（`CROSSDESK_TLS=1` 时需先信任根证书），等待连接服务器成功，使用被控端当前显示的 ID 和密码连接。
+
+`CROSSDESK_TLS=1` 时，桌面端使用**系统信任库**，此弹窗没有证书文件选择器。切换服务器后重新核对设备 ID；当前桌面端自动启用 SRTP，可与浏览器互通。
+
+- **Web：** 在主脚本加载前设置 `window.CROSSDESK_CONFIG.signalingUrl`，详见 [Web 部署指南](https://github.com/kunkundi/crossdesk-web-client/blob/HEAD/docs/DEPLOYMENT.md#configuration)。经反向代理且使用公共受信任证书时，浏览器无需额外操作；`CROSSDESK_TLS=1` 时浏览器同样需要信任 WSS 证书。会话 ICE 节点由服务端下发。
+- **原生移动端：** 在应用的服务器设置中填写同一信令主机与端口（反向代理的域名与 `443`）。证书处理受平台影响，建议使用系统受信任 CA 签发的证书（反向代理配合 Let's Encrypt 即可满足），尤其是 Android；具体见 [iOS](https://github.com/kunkundi/crossdesk/tree/HEAD/apps/ios) 和 [Android](https://github.com/kunkundi/crossdesk/tree/HEAD/apps/android) 应用说明。
+
+### 信任自己的服务器证书（仅 `CROSSDESK_TLS=1`）
+
+内置 TLS 的证书默认位于 `${CROSSDESK_DATA_DIR}/certs/`：
 
 | 文件 | 用途 |
 | --- | --- |
@@ -226,7 +318,7 @@ sudo security add-trusted-cert -d -r trustRoot \
 
 <a id="certificate-rotation"></a>
 
-### 更换旧版自动生成的证书
+### 更换旧版自动生成的证书（仅 `CROSSDESK_TLS=1`）
 
 旧版脚本签发的服务器证书有效期为 3650 天，即使设备已信任根证书，iOS 仍会拒绝连接。可用 `openssl x509 -in api.crossdesk.cn_bundle.crt -noout -dates` 查看服务器证书的起止日期。当前版本签发的服务器证书有效期为 825 天，请在到期前换证。
 
@@ -235,30 +327,25 @@ sudo security add-trusted-cert -d -r trustRoot \
 3. 停止服务（Compose 为 `sudo docker compose down`，systemd 为 `sudo systemctl stop crossdesk-server`）。将 `${CROSSDESK_DATA_DIR}/certs` 移到备份位置，把新目录放到原来的 `certs` 路径，然后重新启动服务。
 4. 使用配置的 IP 重新连接。确认客户端均可连接后移除旧根证书的信任。如需回退，停止服务、恢复备份的证书目录，再启动服务。
 
-### 配置控制端与被控端
-
-1. 在桌面端打开 **设置 → 常规 → 自建服务配置**。
-2. 填写服务器 IP / 域名及信令端口 `9099`，确认后返回。地址不带协议、路径或端口；当前版本由服务端下发 TURN 地址，无需单独填写 TURN 端口。
-3. 勾选 **自建服务配置**，点击设置窗口的 **保存**。控制端与被控端使用同一套服务。
-4. 信任证书后重新连接客户端，等待连接服务器成功，使用被控端当前显示的 ID 和密码连接。
-
-桌面端使用**系统信任库**，此弹窗没有证书文件选择器。切换服务器后重新核对设备 ID；当前桌面端自动启用 SRTP，可与浏览器互通。
-
-- **Web：** 在主脚本加载前设置 `window.CROSSDESK_CONFIG.signalingUrl`，详见 [Web 部署指南](https://github.com/kunkundi/crossdesk-web-client/blob/HEAD/docs/DEPLOYMENT.md#configuration)。浏览器同样需要信任 WSS 证书，会话 ICE 节点由服务端下发。
-- **原生移动端：** 在应用的服务器设置中填写同一信令主机与端口。证书处理受平台影响，建议使用系统受信任 CA 签发的证书，尤其是 Android；具体见 [iOS](https://github.com/kunkundi/crossdesk/tree/HEAD/apps/ios) 和 [Android](https://github.com/kunkundi/crossdesk/tree/HEAD/apps/android) 应用说明。
-
 <a id="stats"></a>
 
 ## 服务状态接口
 
-`GET /stats` 和 `GET /api/stats` 与 WSS 共用 HTTPS 端口，**无需管理登录**，返回汇总统计并允许跨域读取。可在服务器上使用以下命令检查；替换示例 IP，若调整了数据目录也需修改根证书路径：
+`GET /stats` 和 `GET /api/stats` 与信令共用同一端口（默认为明文 HTTP，经反向代理对外为 HTTPS），**无需管理登录**，返回汇总统计并允许跨域读取。默认模式下，可在服务器上直连明文端口，或通过反向代理的域名检查：
+
+```bash
+curl --fail http://127.0.0.1:9099/stats
+curl --fail https://crossdesk.example.com/stats
+```
+
+`CROSSDESK_TLS=1` 时使用 HTTPS 与本次部署的根证书；替换示例 IP，若调整了数据目录也需修改根证书路径：
 
 ```bash
 curl --fail --cacert /var/lib/crossdesk/certs/api.crossdesk.cn_root.crt \
   https://203.0.113.10:9099/stats
 ```
 
-使用受信任 CA 的域名证书时：
+`CROSSDESK_TLS=1` 且使用受信任 CA 的域名证书时：
 
 ```bash
 curl --fail https://your-domain.example.com:9099/stats

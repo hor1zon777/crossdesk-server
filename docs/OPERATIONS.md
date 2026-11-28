@@ -27,6 +27,8 @@ sudo docker compose pull
 sudo docker compose up -d --no-build
 ```
 
+> **TLS 默认值变化：** 旧版始终启用内置 TLS，新版默认 `CROSSDESK_TLS=0`（明文 WS / HTTP，由反向代理提供 HTTPS）。用旧 `.env` 升级 Compose 部署前，需先在 `.env` 中添加 `CROSSDESK_TLS=1` 保持原行为，否则客户端将无法连接；二进制一键安装脚本升级时会自动补上。详见[内置 TLS 与反向代理](#tls-proxy)。
+
 `docker compose restart` 用于重启现有容器，不会应用修改后的环境变量或镜像。信令日志按服务进程的本地日期追加到 `${CROSSDESK_LOG_DIR}/crossdesk-server_YYYY-MM-DD.log`；Coturn 日志写入同目录下的 `coturn/turn_YYYY-MM-DD.log`，默认容器时区为 UTC，查看时请选择实际存在的日期文件。新版 Compose 关闭 Docker 日志副本，避免只按容量轮转的副本绕过保存期限；`docker compose logs` 不再提供这两个服务的日志。启动失败时，可用 `sudo docker compose run --rm --service-ports crossdesk-server` 在前台查看启动输出，运行前先停止原信令容器以避免端口冲突。
 
 信令服务的连接诊断日志可用于排查“进程仍在运行，但客户端无法连接”：
@@ -38,7 +40,7 @@ sudo docker compose up -d --no-build
 | `Connection diagnostics` | 启动约 5 秒后首次输出，随后约每 60 秒及停服时汇总连接、FD、积压和累计错误 |
 | `Signal event loop delayed` | 事件循环定时检查延迟至少 5 秒时记录延迟量 |
 
-接入暂停、accept/资源错误、握手前失败及事件循环延迟的同类告警最多每 30 秒输出一次；恢复日志只与已输出的暂停告警配对。`*_total` 是进程启动以来的累计计数，限频不影响计数；`*_limit_checks_total` 统计触发限制的检查次数，并非被拒客户端数。`unopened` 包括尚未打开的 WebSocket、普通 HTTPS 请求及其清理阶段。`fd_open` 是日志生成时实测值，`fd_estimated` 是接入检查使用的估计值，`fd_sample_age_ms` 表示其采样年龄；`-1` 表示不可用或无限制。`expired_handles` 和 `oldest_unopened_ms` 可帮助发现残留或长时间未完成的连接。
+接入暂停、accept/资源错误、握手前失败及事件循环延迟的同类告警最多每 30 秒输出一次；恢复日志只与已输出的暂停告警配对。`*_total` 是进程启动以来的累计计数，限频不影响计数；`*_limit_checks_total` 统计触发限制的检查次数，并非被拒客户端数。`unopened` 包括尚未打开的 WebSocket、普通 HTTP / HTTPS 请求及其清理阶段。`fd_open` 是日志生成时实测值，`fd_estimated` 是接入检查使用的估计值，`fd_sample_age_ms` 表示其采样年龄；`-1` 表示不可用或无限制。`expired_handles` 和 `oldest_unopened_ms` 可帮助发现残留或长时间未完成的连接。
 
 ### 设备密码验证保护
 
@@ -72,7 +74,7 @@ Join 的其他拒绝（冷却、认证服务繁忙、未登录、远端不可用
 
 手动处置可使用后台[设备风控](ADMIN.md#设备风控)：按已验证控制端 ID 或来源 IP 设置定时密码限制、查看和清除自动记录。控制端规则限制 B 发起的密码认证，不限制其他人连接 B；IP 手动规则仍适用于该 IP 的所有密码认证。旧版按被控端 ID 设置的规则在升级时移除，旧 IP 规则保留。
 
-已有远控会话和签名登录不受密码冷却影响。已验证设备的失败预算、计算额度和排队来源相互独立，同一 NAT 下未验证客户端仍共享 IP 额度。来源使用 TCP 对端 IP（不含端口），不信任请求字段或 `X-Forwarded-For`。显式 IP 封禁、挑战限速和全局连接／队列／内存上限仍可能影响正常请求，不能据此承诺免受资源耗尽攻击。
+已有远控会话和签名登录不受密码冷却影响。已验证设备的失败预算、计算额度和排队来源相互独立，同一 NAT 下未验证客户端仍共享 IP 额度。来源默认使用 TCP 对端 IP（不含端口），不信任请求字段。仅当 TCP 对端属于 `CROSSDESK_TRUSTED_PROXIES`（默认 `127.0.0.1,::1`）时，才改用 `X-Forwarded-For`（从右向左跳过可信代理）或 `X-Real-IP` 中的客户端 IP，其他连接不采信这些请求头，见[内置 TLS 与反向代理](#tls-proxy)。显式 IP 封禁、挑战限速和全局连接／队列／内存上限仍可能影响正常请求，不能据此承诺免受资源耗尽攻击。
 
 移除目标汇总限制后，不再通过锁住 A 抑制分布式猜测，需依靠设备签名、按 IP 的注册限速及来源处置。新注册仍计入未验证 IP 的密码计算额度，不能靠换临时 ID 重置预算。失败计数保存在单个服务进程内，重启清空；多实例需要统一限流。来源总计与来源／目标组合各最多 16,384 条记录，满时拒绝新增键，等待过期释放。管理员登录继续使用独立的固定 15 分钟策略。
 
@@ -191,9 +193,20 @@ CLI 每次启动／新建连接发送 `{"type":"login","user_id":"cli"}`。成�
 
 SQLite 启用 `secure_delete`，删除后尝试非阻塞 WAL 检查点；这不等于对文件系统快照、备份或底层介质的安全擦除。备份、外部日志平台、旧容器及其日志副本由部署方单独设置到期删除；本程序不会扫描或删除它们。升级时应重新创建容器应用日志配置，并按实际留存义务处置旧副本。隐私政策中的期限需在生产环境部署生效后同步更新。
 
+<a id="tls-proxy"></a>
+
+### 内置 TLS 与反向代理
+
+| 配置 | 默认值 | 作用与范围 |
+| --- | --- | --- |
+| `CROSSDESK_TLS` | `0` | `0`：服务监听明文 WS / HTTP，不创建 `certs` 目录，由你的 HTTPS 反向代理对外提供 `wss://` / `https://`；`1`：内置 TLS，首次启动为 `EXTERNAL_IP` 生成自签名证书，证书每 30 秒检测一次变化并热重载，`--generate-certs` 轮换仅适用于此模式。可填 `1/true/yes/on`、`0/false/no/off` 或留空，其他值使启动失败 |
+| `CROSSDESK_TRUSTED_PROXIES` | `127.0.0.1,::1` | 可信反向代理的 IP / CIDR，逗号或空格分隔；设为空表示不信任任何代理 |
+
+TCP 对端在可信列表内的连接，限流、登录风控和日志使用的客户端 IP 取自 `X-Forwarded-For`（从右向左跳过可信代理），没有则取 `X-Real-IP`；这类连接同时不受单来源握手准入限制（`CROSSDESK_HANDSHAKE_SOURCE_*`）约束，全局连接限制仍然生效。代理运行在 Docker 或另一台主机时，需把其地址 / 网段加入列表（如 `172.16.0.0/12`），否则所有用户会共享代理地址的来源额度。管理后台 Cookie 带 `Secure` 标志，必须经 HTTPS 访问。反向代理的 nginx / Caddy 配置示例见[部署指南](DEPLOYMENT.md#reverse-proxy)。
+
 ### 备份与迁移
 
-备份 `.env`、`compose.yaml` 及 `${CROSSDESK_DATA_DIR}` 下的 `certs/` 和 `db/`；备份包含密钥与设备数据库。以下示例使用默认数据目录，在停止服务后打包，期间远程连接会中断：
+备份 `.env`、`compose.yaml` 及 `${CROSSDESK_DATA_DIR}` 下的 `db/`（启用内置 TLS，即 `CROSSDESK_TLS=1` 时还有 `certs/`）；备份包含密钥与设备数据库。反向代理的配置和证书由代理自身管理，需另行备份。以下示例使用默认数据目录并假设已启用内置 TLS，未启用时从打包命令中去掉 `certs`；在停止服务后打包，期间远程连接会中断：
 
 ```bash
 sudo docker compose stop
@@ -202,7 +215,7 @@ sudo tar -czf "$backup_file" .env compose.yaml -C /var/lib/crossdesk certs db
 sudo docker compose up -d --no-build
 ```
 
-迁移时在目标服务器恢复配套文件，核对挂载目录和权限，再启动。公网 IP / 域名改变时，还需更新证书与客户端地址。旧部署使用自定义数据目录时，把 `.env` 的 `CROSSDESK_DATA_DIR` 和 `CROSSDESK_LOG_DIR` 指向原有目录。
+迁移时在目标服务器恢复配套文件，核对挂载目录和权限，再启动。公网 IP / 域名改变时，还需更新客户端地址，以及反向代理的域名与证书（`CROSSDESK_TLS=1` 时为服务端证书）。旧部署使用自定义数据目录时，把 `.env` 的 `CROSSDESK_DATA_DIR` 和 `CROSSDESK_LOG_DIR` 指向原有目录。
 
 ### 常见问题
 
@@ -211,7 +224,8 @@ sudo docker compose up -d --no-build
 | 配置校验失败 | 必填 IP 和两个密钥是否为空，配置文件是否来自同一 Release |
 | 证书生成 / 数据库写入失败 | 查看信令日志，确认挂载路径可写；默认镜像以 root 启动，只有修改容器用户等情况下才按实际 UID/GID 调整权限 |
 | Coturn 无法绑定地址 | `INTERNAL_IP` 是否属于宿主机网卡，端口是否被其他进程占用 |
-| 客户端 TLS 错误 | 系统根证书信任、证书有效期及 IP / 域名匹配；修改 IP 不会更新已有证书 |
+| 客户端 TLS 错误 | 默认模式检查反向代理的证书链、有效期与域名；`CROSSDESK_TLS=1` 时检查系统根证书信任、证书有效期及 IP / 域名匹配，修改 IP 不会更新已有证书。升级后全部客户端突然失联，先确认 `.env` 是否缺少 `CROSSDESK_TLS=1` 而切换成了明文模式 |
+| 反向代理后日志 / 限流里的来源 IP 全是代理地址 | 代理是否传了 `X-Forwarded-For` / `X-Real-IP`，代理地址是否在 `CROSSDESK_TRUSTED_PROXIES` 内 |
 | 已连服务器但对端离线 | 两端是否使用同一服务，被控端是否运行，是否复制了当前 ID |
 | P2P 失败且无法中继 | 客户端中继选项、客户端版本、共享密钥一致性、TURN 与媒体端口是否放通 |
-| 后台未启用 / 登录失败 | 两个管理环境变量是否均已传入，是否重新创建容器，是否使用 HTTPS |
+| 后台未启用 / 登录失败 | 两个管理环境变量是否均已传入，是否重新创建容器，是否通过 HTTPS（反向代理域名）访问，`http://IP:端口` 下 `Secure` Cookie 不会保存 |

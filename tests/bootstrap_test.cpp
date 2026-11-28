@@ -166,12 +166,15 @@ void TestPrepareRuntime(const fs::path& base) {
   const auto paths = bootstrap::ResolvePaths((base / "data").string(),
                                              (base / "log").string());
   bootstrap::SetEnv("EXTERNAL_IP", "198.51.100.7");
-  const auto result = bootstrap::PrepareRuntime(paths);
+  const auto plain = bootstrap::PrepareRuntime(paths, false);
+  Expect(!plain.generated_certificates, "TLS disabled skips certificates");
+  Expect(!fs::exists(paths.certs_dir), "TLS disabled creates no certs dir");
+  const auto result = bootstrap::PrepareRuntime(paths, true);
   Expect(result.generated_certificates, "first start generates certificates");
   Expect(fs::is_directory(fs::path(paths.db_path).parent_path()),
          "database directory created");
   Expect(fs::is_directory(paths.log_dir), "log directory created");
-  const auto again = bootstrap::PrepareRuntime(paths);
+  const auto again = bootstrap::PrepareRuntime(paths, true);
   Expect(!again.generated_certificates, "existing certificates are reused");
 }
 

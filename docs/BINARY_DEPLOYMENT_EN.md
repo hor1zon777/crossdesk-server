@@ -4,7 +4,7 @@
 
 This tutorial starts from a fresh Linux server. It deploys CrossDesk Server from the single `crossdesk_server` executable without Docker, and uses the distribution's Coturn package for TURN relaying. It takes about 15 minutes.
 
-[One-click install](#one-click) · [Prepare](#prepare) · [Install](#install) · [Configure](#configure) · [Trial run](#trial) · [systemd](#systemd) · [Coturn](#coturn) · [Firewall](#firewall) · [Verify](#verify) · [Clients](#clients) · [Maintenance](#maintenance) · [Migrate from Docker](#migrate) · [FAQ](#faq)
+[One-click install](#one-click) · [Prepare](#prepare) · [Install](#install) · [Configure](#configure) · [Trial run](#trial) · [systemd](#systemd) · [Coturn](#coturn) · [Firewall](#firewall) · [Reverse proxy](#reverse-proxy) · [Verify](#verify) · [Clients](#clients) · [Maintenance](#maintenance) · [Migrate from Docker](#migrate) · [FAQ](#faq)
 
 <a id="one-click"></a>
 
@@ -17,15 +17,17 @@ curl -fsSL https://github.com/hor1zon777/crossdesk-server/releases/latest/downlo
   | sudo bash -s -- --external-ip 203.0.113.10 --with-coturn --open-firewall
 ```
 
-Replace `203.0.113.10` with the server's public IP. Without `--external-ip`, the script asks in an interactive terminal and auto-detects otherwise. It finishes by printing the signaling address, admin login, and root certificate path. Then configure clients as in [step 8](#clients) and open the ports in your cloud security group.
+Replace `203.0.113.10` with the server's public IP. Without `--external-ip`, the script asks in an interactive terminal and auto-detects otherwise. It finishes by printing the signaling address and admin login (plus the root certificate path when TLS is on). By default built-in TLS is **off**: set up a [reverse proxy](#reverse-proxy) for HTTPS, open `443` for it, then configure clients as in [step 8](#clients) and open the ports in your cloud security group.
 
 | Option | Description |
 | --- | --- |
 | `--external-ip <IP-or-host>` | Public address clients connect to |
 | `--internal-ip <IP>` | Local address Coturn binds; auto-detected by default |
 | `--port <port>` | Signaling port, `9099` by default |
+| `--tls` | Write `CROSSDESK_TLS=1`: the server serves WSS / HTTPS itself with a generated self-signed certificate |
+| `--no-tls` | Write `CROSSDESK_TLS=0` (the default for new installs): plain WS / HTTP behind your own HTTPS reverse proxy |
 | `--with-coturn` | Install and configure Coturn, also kept alive |
-| `--open-firewall` | Open ports in an active ufw / firewalld |
+| `--open-firewall` | Open ports in an active ufw / firewalld. With TLS off the signaling port is **not** opened (only your proxy should reach it); open `443` for the proxy yourself |
 | `--version <tag>` | Install a specific version |
 | `--binary <file>` | Offline install from a local binary |
 | `--mirror <URL>` | Download only through the given GitHub mirror (repeatable) |
@@ -34,7 +36,7 @@ Replace `203.0.113.10` with the server's public IP. Without `--external-ip`, the
 | `-y, --yes` | Non-interactive mode |
 | `--uninstall` / `--purge` | Remove the service; `--purge` also deletes configuration, data, and the service user |
 
-- **Upgrades**: rerun the same command. Existing configuration and data are kept; the old binary is saved as `crossdesk_server.bak`. Back up data first as in [step 9](#maintenance).
+- **Upgrades**: rerun the same command. Existing configuration and data are kept; the old binary is saved as `crossdesk_server.bak`. Back up data first as in [step 9](#maintenance). If the existing configuration has no `CROSSDESK_TLS` line (an install from before this option existed), the script writes `CROSSDESK_TLS=1` so the old WSS / HTTPS behaviour and client certificates keep working; pass `--no-tls` to move to a reverse proxy instead.
 - **Verification**: releases include `SHA256SUMS`; the script verifies the download and aborts on mismatch.
 - **Restricted networks (e.g. mainland China)**: the script tries GitHub first. If GitHub is unreachable or a download stalls (below 1 KB/s for 20 seconds), it falls back to the built-in mirrors `ghfast.top`, `gh-proxy.com`, and `gh-proxy.org`. The binary and `SHA256SUMS` are fetched from different sources where possible, so a single tampering mirror is detected. If the script itself cannot be downloaded, fetch it through a mirror:
 
@@ -58,7 +60,7 @@ Read on to learn what each step does or to deploy manually.
 | OS | Linux **amd64 or arm64** with glibc ≥ 2.35 (Ubuntu 22.04+, Debian 12+, etc.) |
 | Access | `sudo` |
 | Network | A public IP (or hostname) reachable by clients |
-| Ports | `9099/TCP` (signaling), `3478/TCP+UDP` (STUN/TURN), `50000–60000/UDP` (TURN relay) |
+| Ports | `443/TCP` (your HTTPS reverse proxy; or `9099/TCP` signaling directly with `CROSSDESK_TLS=1`), `3478/TCP+UDP` (STUN/TURN), `50000–60000/UDP` (TURN relay) |
 
 Check the architecture and glibc version:
 
@@ -92,7 +94,7 @@ crossdesk_server --version
 
 For production, replace `latest` with a fixed version such as `releases/download/v1.2.0/crossdesk_server-linux-amd64` so rollbacks and troubleshooting are predictable.
 
-`crossdesk_server` is self-contained: the admin dashboard is embedded, certificates are generated by the program itself, and the C++ runtime, OpenSSL, and SQLite are statically linked. Nothing else needs to be installed.
+`crossdesk_server` is self-contained: the admin dashboard is embedded, certificates (only with `CROSSDESK_TLS=1`) are generated by the program itself, and the C++ runtime, OpenSSL, and SQLite are statically linked. Nothing else needs to be installed.
 
 <a id="configure"></a>
 
@@ -124,9 +126,11 @@ Check at least these values:
 
 | Variable | What to set |
 | --- | --- |
-| `EXTERNAL_IP` | **Required.** The public IP from step 0. A hostname also works; the generated certificate will cover it |
+| `EXTERNAL_IP` | **Required.** The public IP from step 0. A hostname also works. With TLS off it is only used for the default STUN / TURN address; with `CROSSDESK_TLS=1` the generated certificate covers it |
 | `INTERNAL_IP` | Auto-detected; compare with `ip -4 addr` |
-| `CROSSDESK_SERVER_PORT` | Signaling port, `9099` by default |
+| `CROSSDESK_SERVER_PORT` | Signaling port, `9099` by default (plain WS / HTTP unless `CROSSDESK_TLS=1`) |
+| `CROSSDESK_TLS` | `0` (default): plain WS / HTTP; terminate HTTPS in a [reverse proxy](#reverse-proxy). `1`: serve WSS / HTTPS with a self-signed certificate generated for `EXTERNAL_IP`. Accepts `1/true/yes/on` and `0/false/no/off`; anything else fails startup |
+| `CROSSDESK_TRUSTED_PROXIES` | Proxy IPs / CIDRs trusted for `X-Forwarded-For` / `X-Real-IP`, default `127.0.0.1,::1`. Add your proxy's address if it is not on loopback; see [trusted proxies](DEPLOYMENT_EN.md#trusted-proxies) |
 | `ADMIN_USERNAME` / `ADMIN_PASSWORD` | Admin dashboard login; the password is random. Clear both to disable the dashboard |
 | `COTURN_AUTH_SECRET` | Random; copy it **verbatim** into the Coturn configuration in step 5 |
 
@@ -142,7 +146,7 @@ Run once in the foreground to validate the configuration:
 sudo -u crossdesk crossdesk_server --config /etc/crossdesk/crossdesk.env
 ```
 
-The first start generates RSA certificates and takes a few seconds. Output like this means it started:
+With the default `CROSSDESK_TLS=0` it starts within a moment and no certificates are created. With `CROSSDESK_TLS=1` the first start generates RSA certificates and takes a few seconds. Output like this means it started (the `Generated self-signed certificates` line appears only with `CROSSDESK_TLS=1`):
 
 ```text
 CrossDesk Server v1.2.0 starting: config=/etc/crossdesk/crossdesk.env data_dir=/var/lib/crossdesk log_dir=/var/log/crossdesk
@@ -150,13 +154,18 @@ Generated self-signed certificates for EXTERNAL_IP; distribute /var/lib/crossdes
 Starting CrossDesk Signaling Server on port 9099, ...
 ```
 
-Press `Ctrl+C` to stop. These files now exist:
+Press `Ctrl+C` to stop. This file now exists:
+
+```text
+/var/lib/crossdesk/db/crossdesk-server.db              # database
+```
+
+With `CROSSDESK_TLS=1` these files also exist (with TLS off the `certs` directory is not created):
 
 ```text
 /var/lib/crossdesk/certs/api.crossdesk.cn_root.crt     # root certificate for clients
 /var/lib/crossdesk/certs/api.crossdesk.cn_bundle.crt   # server certificate chain
 /var/lib/crossdesk/certs/api.crossdesk.cn.key          # server private key (0600)
-/var/lib/crossdesk/db/crossdesk-server.db              # database
 ```
 
 If startup fails, see the [FAQ](#faq).
@@ -265,14 +274,15 @@ Open these in **both** the host firewall and your cloud provider's security grou
 
 | Port | Protocol | Purpose |
 | --- | --- | --- |
-| `9099` | TCP | WSS signaling, HTTPS status API, admin dashboard |
+| `443` | TCP | Your reverse proxy: `wss://` signaling, HTTPS status API, admin dashboard (default, `CROSSDESK_TLS=0`) |
+| `9099` | TCP | Signaling / status API / admin directly. Plain WS / HTTP by default, so **do not** open it to the internet unless `CROSSDESK_TLS=1` (WSS / HTTPS) |
 | `3478` | TCP + UDP | STUN / TURN |
 | `50000–60000` | UDP | TURN relay media |
 
-With ufw:
+With ufw (for built-in TLS, `CROSSDESK_TLS=1`, replace `443/tcp` with the signaling port, for example `9099/tcp`):
 
 ```bash
-sudo ufw allow 9099/tcp
+sudo ufw allow 443/tcp
 sudo ufw allow 3478
 sudo ufw allow 50000:60000/udp
 ```
@@ -280,17 +290,75 @@ sudo ufw allow 50000:60000/udp
 With firewalld:
 
 ```bash
-sudo firewall-cmd --permanent --add-port=9099/tcp
+sudo firewall-cmd --permanent --add-port=443/tcp
 sudo firewall-cmd --permanent --add-port=3478/tcp --add-port=3478/udp
 sudo firewall-cmd --permanent --add-port=50000-60000/udp
 sudo firewall-cmd --reload
 ```
 
+<a id="reverse-proxy"></a>
+
+## Reverse proxy (HTTPS)
+
+Skip this section if you set `CROSSDESK_TLS=1`. With the default `CROSSDESK_TLS=0` the server speaks plain WS / HTTP on its signaling port, so install a reverse proxy (nginx, Caddy, ...) that terminates HTTPS and forwards both WebSocket and normal HTTP (`/admin`, `/api/stats`). The proxy needs a publicly trusted certificate for its domain (for example from Let's Encrypt); clients then use that domain on port `443` and need no custom root certificate.
+
+nginx (replace the domain, certificate paths, and `9099` with your `CROSSDESK_SERVER_PORT`):
+
+```nginx
+# http {} context (for example /etc/nginx/conf.d/crossdesk.conf)
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      close;
+}
+
+server {
+    listen 443 ssl;
+    server_name crossdesk.example.com;
+
+    ssl_certificate     /etc/letsencrypt/live/crossdesk.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/crossdesk.example.com/privkey.pem;
+
+    location / {
+        proxy_pass http://127.0.0.1:9099;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        # Keep idle WebSocket connections open
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+    }
+}
+```
+
+Caddy (automatic certificates; WebSocket upgrades work out of the box):
+
+```caddyfile
+crossdesk.example.com {
+    reverse_proxy 127.0.0.1:9099
+}
+```
+
+- **Trusted proxies**: for a proxy on the same host (connecting from `127.0.0.1` / `::1`) the default `CROSSDESK_TRUSTED_PROXIES` already works, and the real client IP is read from `X-Forwarded-For` / `X-Real-IP` for rate limiting, risk control, and logs. If the proxy is on another host or in Docker, add its address or CIDR (for example `172.16.0.0/12`); see [trusted proxies](DEPLOYMENT_EN.md#trusted-proxies). Trusted-proxy connections are exempt from the per-source handshake limit; global limits still apply.
+- **Keep the plain port private**: only `443` should be reachable from the internet. If the proxy runs on the same host, the signaling port can stay closed to everything else.
+- **Admin dashboard**: the session cookie has the `Secure` flag, so use `https://<proxy domain>/admin`. Logging in at plain `http://ip:port/admin` does not persist.
+
 <a id="verify"></a>
 
 ## 7. Verify the service
 
-Check the HTTPS status API on the server. The certificate is valid only for `EXTERNAL_IP`; `--connect-to` makes curl verify against the public address while actually connecting to localhost, avoiding NAT hairpin issues on cloud hosts:
+With the default `CROSSDESK_TLS=0`, check the status API on the server over the plain port, then through the proxy (also from **another machine**, to confirm `443` is open):
+
+```bash
+curl --fail http://127.0.0.1:9099/stats
+curl --fail https://crossdesk.example.com/stats   # replace with your proxy domain
+```
+
+JSON such as `{"active_connection_count":0, ...}` means it works. The admin dashboard is at `https://<proxy domain>/admin`; the login is `ADMIN_USERNAME` / `ADMIN_PASSWORD` from the configuration file.
+
+**With `CROSSDESK_TLS=1`**, check the HTTPS status API on the server. The certificate is valid only for `EXTERNAL_IP`; `--connect-to` makes curl verify against the public address while actually connecting to localhost, avoiding NAT hairpin issues on cloud hosts:
 
 ```bash
 EXTERNAL_IP=203.0.113.10   # replace with the actual public IP
@@ -299,9 +367,7 @@ curl --fail --cacert /var/lib/crossdesk/certs/api.crossdesk.cn_root.crt \
   "https://${EXTERNAL_IP}:9099/stats"
 ```
 
-JSON such as `{"active_connection_count":0, ...}` means it works. Then open `https://<EXTERNAL_IP>:9099/stats` from **another machine** to confirm the security group is open (a browser warns about an untrusted certificate until the root is imported; that is expected).
-
-The admin dashboard is at `https://<EXTERNAL_IP>:9099/admin`; the login is `ADMIN_USERNAME` / `ADMIN_PASSWORD` from the configuration file.
+JSON such as `{"active_connection_count":0, ...}` means it works. Then open `https://<EXTERNAL_IP>:9099/stats` from **another machine** to confirm the security group is open (a browser warns about an untrusted certificate until the root is imported; that is expected). The admin dashboard is then at `https://<EXTERNAL_IP>:9099/admin`.
 
 Confirm both services are listening:
 
@@ -313,8 +379,8 @@ sudo ss -lntup | grep -E ':(9099|3478)\b'
 
 ## 8. Configure clients
 
-1. Copy `/var/lib/crossdesk/certs/api.crossdesk.cn_root.crt` from the server to each client and import it into the system trust store. See [Certificates and client setup](DEPLOYMENT_EN.md#clients) for per-platform commands.
-2. In the desktop client, open **Settings → General → Self-Hosted Config**, enter `EXTERNAL_IP` and signaling port `9099`, enable it, and **save**. Controller and host must use the same server.
+1. With `CROSSDESK_TLS=1` only: copy `/var/lib/crossdesk/certs/api.crossdesk.cn_root.crt` from the server to each client and import it into the system trust store. See [Certificates and client setup](DEPLOYMENT_EN.md#clients) for per-platform commands. With the default reverse proxy and a publicly trusted certificate (such as Let's Encrypt), no import is needed.
+2. In the desktop client, open **Settings → General → Self-Hosted Config**, enter the proxy's domain and port `443` (or `EXTERNAL_IP` and signaling port `9099` with `CROSSDESK_TLS=1`), enable it, and **save**. Controller and host must use the same server.
 3. TURN addresses and temporary credentials are issued by the server; clients never need TURN settings or secrets.
 
 Finally, start a real remote-control session between two clients to confirm everything works.
@@ -337,7 +403,7 @@ The database uses WAL mode; stopping the service first gives a consistent snapsh
 
 ### Upgrades
 
-Back up first. A new version may upgrade password digests in the database, which older versions cannot read, so **rolling back requires restoring the pre-upgrade data directory as well**.
+Back up first. If you manage the configuration yourself and relied on the built-in WSS / HTTPS, add `CROSSDESK_TLS=1` before upgrading to a version where TLS is off by default (`install.sh` does this automatically for existing installs). A new version may upgrade password digests in the database, which older versions cannot read, so **rolling back requires restoring the pre-upgrade data directory as well**.
 
 ```bash
 curl -fLo crossdesk_server.new \
@@ -349,9 +415,9 @@ sudo systemctl restart crossdesk-server
 
 Read the release notes and check client compatibility before upgrading.
 
-### Certificate rotation
+### Certificate rotation (`CROSSDESK_TLS=1` only)
 
-Generated server certificates are valid for 825 days. Before expiry, generate a new set and swap it in:
+With built-in TLS, generated server certificates are valid for 825 days. Before expiry, generate a new set and swap it in:
 
 ```bash
 sudo crossdesk_server --generate-certs <EXTERNAL_IP> /var/lib/crossdesk/certs.new
@@ -363,11 +429,11 @@ sudo chown -R crossdesk:crossdesk /var/lib/crossdesk/certs
 sudo systemctl start crossdesk-server
 ```
 
-To use your own domain certificate, place the chain and key at `api.crossdesk.cn_bundle.crt` and `api.crossdesk.cn.key`, readable by the `crossdesk` user. The running service detects certificate file changes and reloads them automatically.
+To use your own domain certificate, place the chain and key at `api.crossdesk.cn_bundle.crt` and `api.crossdesk.cn.key`, readable by the `crossdesk` user. The running service checks for certificate file changes every 30 seconds and reloads them automatically. With TLS off, certificates are managed by your reverse proxy (for example `certbot renew`) and none of this applies.
 
 ### Changing configuration
 
-Edit `/etc/crossdesk/crossdesk.env`, then run `sudo systemctl restart crossdesk-server`. Changing `EXTERNAL_IP` does **not** regenerate existing certificates; rotate them as above.
+Edit `/etc/crossdesk/crossdesk.env`, then run `sudo systemctl restart crossdesk-server`. With `CROSSDESK_TLS=1`, changing `EXTERNAL_IP` does **not** regenerate existing certificates; rotate them as above.
 
 ### Uninstall
 
@@ -390,16 +456,16 @@ The binary and the Docker image share the same directory layout and variables, s
 
 1. In the Compose directory, run `sudo docker compose down` and back up `.env` and the data directory.
 2. Install the binary (step 1) and create the `crossdesk` user (step 2).
-3. Copy the old `.env` to `/etc/crossdesk/crossdesk.env`. Its `CROSSDESK_DATA_DIR` / `CROSSDESK_LOG_DIR` were already host paths and are used directly by the binary; Compose-only values such as `CROSSDESK_IMAGE` and `COTURN_IMAGE` are ignored.
+3. Copy the old `.env` to `/etc/crossdesk/crossdesk.env`; add `CROSSDESK_TLS=1` if you want to keep serving WSS / HTTPS directly (otherwise set up a [reverse proxy](#reverse-proxy)). Its `CROSSDESK_DATA_DIR` / `CROSSDESK_LOG_DIR` were already host paths and are used directly by the binary; Compose-only values such as `CROSSDESK_IMAGE` and `COTURN_IMAGE` are ignored.
 4. Fix ownership: `sudo chown -R crossdesk:crossdesk /var/lib/crossdesk /var/log/crossdesk` (adjust for custom directories).
-5. Configure systemd and Coturn (steps 4 and 5). Existing certificates stay valid; clients do not need to re-import the root.
+5. Configure systemd and Coturn (steps 4 and 5). With `CROSSDESK_TLS=1`, existing certificates stay valid and clients do not need to re-import the root.
 
 <a id="faq"></a>
 
 ## FAQ
 
 **`EXTERNAL_IP must be set to generate the TLS certificate`**
-`EXTERNAL_IP` is empty or the configuration file was not loaded. Check the `--config` path and that the `crossdesk` user can read it.
+Only with `CROSSDESK_TLS=1`. `EXTERNAL_IP` is empty or the configuration file was not loaded. Check the `--config` path and that the `crossdesk` user can read it.
 
 **`cannot read config file`**
 The file is missing or unreadable. Apply the `chown root:crossdesk` and `chmod 640` from step 2.
@@ -417,7 +483,10 @@ Find the owner with `sudo ss -lntp | grep 9099`, or change `CROSSDESK_SERVER_POR
 The descriptor limit is too low. Check `LimitNOFILE` under systemd; in the foreground run `ulimit -n 32768` first.
 
 **Clients cannot connect to the server**
-Check in order: `9099/TCP` is open in the security group and firewall; the client uses the same address as `EXTERNAL_IP` in the certificate; the root certificate is in the **system** trust store; both clients enabled and saved the self-hosted configuration.
+Check in order: with a reverse proxy, `443/TCP` is open, the proxy forwards WebSocket upgrades (`Upgrade` / `Connection` headers) to the signaling port, and clients use the proxy's domain; with `CROSSDESK_TLS=1`, `9099/TCP` is open, the client uses the same address as `EXTERNAL_IP` in the certificate, and the root certificate is in the **system** trust store; both clients enabled and saved the self-hosted configuration.
+
+**Clients disconnect after a while, or every client shares one rate limit**
+The proxy's `proxy_read_timeout` is too short for idle WebSocket connections (use `3600s` or more), or the proxy's address is missing from `CROSSDESK_TRUSTED_PROXIES` (needed when it is not on loopback), so every client appears as the proxy's IP.
 
 **Clients connect, but remote sessions fail to establish or drop quickly**
 Usually TURN is unavailable: confirm Coturn is running, `static-auth-secret` equals `COTURN_AUTH_SECRET`, `3478` and `50000–60000/UDP` are open, and `external-ip` is correct.

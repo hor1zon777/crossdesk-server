@@ -2,7 +2,7 @@
 
 [Project overview](../README_EN.md) · [中文](DEPLOYMENT.md)
 
-[Single binary](#single-binary) · [Docker deployment](#run-services) · [ICE endpoints](#ice) · [Certificates and clients](#clients) · [Status API](#stats) · [Build](#build)
+[Single binary](#single-binary) · [Docker deployment](#run-services) · [ICE endpoints](#ice) · [Reverse proxy](#reverse-proxy) · [Certificates and clients](#clients) · [Status API](#stats) · [Build](#build)
 
 <a id="single-binary"></a>
 
@@ -10,7 +10,7 @@
 
 > For a first deployment, follow the step-by-step [binary deployment tutorial](BINARY_DEPLOYMENT_EN.md); this section is a reference summary.
 
-`crossdesk_server` is a self-contained executable. The admin dashboard is embedded. On first start it creates its data and log directories, generates a self-signed certificate for `EXTERNAL_IP`, and initializes the database. No helper scripts, `openssl` command, or SQLite runtime library are needed. Release Linux binaries depend only on glibc (Ubuntu 22.04 / Debian 12 or newer run them directly).
+`crossdesk_server` is a self-contained executable. The admin dashboard is embedded. On first start it creates its data and log directories and initializes the database. Built-in TLS is **off** by default (`CROSSDESK_TLS=0`): the server listens on plain WS / HTTP and you terminate HTTPS in a [reverse proxy](#reverse-proxy). With `CROSSDESK_TLS=1` it also generates a self-signed certificate for `EXTERNAL_IP` on first start and serves WSS / HTTPS itself. No helper scripts, `openssl` command, or SQLite runtime library are needed. Release Linux binaries depend only on glibc (Ubuntu 22.04 / Debian 12 or newer run them directly).
 
 ### 1. Download and generate a configuration
 
@@ -25,7 +25,7 @@ sudo mkdir -p /etc/crossdesk
 sudo crossdesk_server --init-config /etc/crossdesk/crossdesk.env
 ```
 
-`--init-config` writes a `0600` configuration file. It fills in random `COTURN_AUTH_SECRET`, `COTURN_STATELESS_NONCE_SECRET`, and admin `ADMIN_PASSWORD` values, and writes the detected local address to `INTERNAL_IP`. Edit the file, **set `EXTERNAL_IP` (the public IP)**, and check `INTERNAL_IP`. Without a file argument the template goes to stdout. Existing files are never overwritten.
+`--init-config` writes a `0600` configuration file. It fills in random `COTURN_AUTH_SECRET`, `COTURN_STATELESS_NONCE_SECRET`, and admin `ADMIN_PASSWORD` values, writes the detected local address to `INTERNAL_IP`, and includes `CROSSDESK_TLS=0` and `CROSSDESK_TRUSTED_PROXIES=127.0.0.1,::1`. Edit the file, **set `EXTERNAL_IP` (the public IP)**, and check `INTERNAL_IP`. Without a file argument the template goes to stdout. Existing files are never overwritten.
 
 ### 2. Start
 
@@ -36,11 +36,18 @@ sudo crossdesk_server --config /etc/crossdesk/crossdesk.env
 | Option | Description |
 | --- | --- |
 | `-c, --config <file>` | Load a dotenv-style configuration. Without it, the `CROSSDESK_CONFIG` environment variable and then `./crossdesk.env` are tried |
-| `-p, --port <port>` | WSS / HTTPS port; also `CROSSDESK_SERVER_PORT`. Defaults to `9090` (the generated template uses `9099`) |
-| `--data-dir <dir>` | Certificate and database directory; also `CROSSDESK_DATA_DIR`. Defaults to `/var/lib/crossdesk` |
+| `-p, --port <port>` | Signaling / HTTP port (plain WS / HTTP, or WSS / HTTPS with `CROSSDESK_TLS=1`); also `CROSSDESK_SERVER_PORT`. Defaults to `9090` (the generated template uses `9099`) |
+| `--data-dir <dir>` | Database directory (and certificates when `CROSSDESK_TLS=1`); also `CROSSDESK_DATA_DIR`. Defaults to `/var/lib/crossdesk` |
 | `--log-dir <dir>` | Log directory; also `CROSSDESK_LOG_DIR`. Defaults to `/var/log/crossdesk` |
-| `--generate-certs <IP-or-host> <dir>` | Generate a new certificate set in a directory (for [rotation](#certificate-rotation)); never overwrites |
+| `--generate-certs <IP-or-host> <dir>` | Generate a new certificate set in a directory (for [rotation](#certificate-rotation), `CROSSDESK_TLS=1` only); never overwrites |
 | `--init-config [file]` | Generate a configuration template with random secrets |
+
+TLS and proxy settings are configuration variables rather than options:
+
+| Variable | Purpose / default |
+| --- | --- |
+| `CROSSDESK_TLS` | `0` (default): plain WS / HTTP, with HTTPS provided by your reverse proxy. `1`: serve WSS / HTTPS and generate a self-signed certificate for `EXTERNAL_IP` on first start. Accepts `1/true/yes/on` and `0/false/no/off` (empty means off); any other value is a fatal startup error |
+| `CROSSDESK_TRUSTED_PROXIES` | Reverse-proxy IPs or CIDRs, comma or space separated; defaults to `127.0.0.1,::1`. Empty trusts none. See [trusted proxies](#trusted-proxies) |
 
 Precedence: command-line options > process environment > configuration file > defaults. Variables are identical to [`.env.example`](../.env.example), so the same file also works as the Compose `.env`. To run as an unprivileged user, point `--data-dir` / `--log-dir` at writable directories.
 
@@ -94,7 +101,9 @@ no-multicast-peers
 
 Clients only use `stun:` / `turn:` (UDP / TCP), so TLS / DTLS listeners are disabled and Coturn never reads the server private key. Then run `sudo systemctl enable coturn && sudo systemctl restart coturn`. You can also run only Coturn in Docker; see the `coturn` service in [compose.yaml](../compose.yaml).
 
-See [below](#3-open-ports-and-start) for the firewall and security-group ports. Then distribute `${CROSSDESK_DATA_DIR}/certs/api.crossdesk.cn_root.crt` and configure clients as described in [Certificates and client setup](#clients).
+See [below](#3-open-ports-and-start) for the firewall and security-group ports. Then set up your [reverse proxy](#reverse-proxy) (or, with `CROSSDESK_TLS=1`, distribute `${CROSSDESK_DATA_DIR}/certs/api.crossdesk.cn_root.crt`) and configure clients as described in [Certificates and client setup](#clients).
+
+> **Upgrading an existing deployment:** installs made with `install.sh` keep TLS automatically (the script writes `CROSSDESK_TLS=1` when the existing configuration has no such line). If you manage the configuration yourself, add `CROSSDESK_TLS=1` to keep the old WSS / HTTPS behaviour; without it the server switches to plain WS / HTTP.
 
 <a id="run-services"></a>
 
@@ -125,14 +134,16 @@ Complete these values in a text editor and replace every example address. Public
 | Variable | Purpose / default |
 | --- | --- |
 | `CROSSDESK_IMAGE` | Fixed release tag matching the deployment files |
-| `EXTERNAL_IP` | Public IP used for the default TURN endpoint and generated certificate |
+| `EXTERNAL_IP` | Public IP used for the default STUN / TURN endpoint; with `CROSSDESK_TLS=1` it is also the generated certificate's subject |
 | `INTERNAL_IP` | Local interface IP used by Coturn for listening and relaying |
-| `CROSSDESK_SERVER_PORT` | Shared WSS / HTTPS port; Compose defaults to `9099` |
+| `CROSSDESK_SERVER_PORT` | Shared signaling / HTTP port (plain WS / HTTP, or WSS / HTTPS with TLS on); Compose defaults to `9099` |
+| `CROSSDESK_TLS` | `0` (default): plain WS / HTTP behind your own HTTPS [reverse proxy](#reverse-proxy). `1`: built-in WSS / HTTPS with a self-signed certificate. Old `.env` files without this line switch to plain mode, so add `CROSSDESK_TLS=1` when upgrading to keep the old behaviour |
+| `CROSSDESK_TRUSTED_PROXIES` | Proxy IPs / CIDRs trusted for `X-Forwarded-For` / `X-Real-IP`; defaults to `127.0.0.1,::1`. Add the proxy's address or CIDR (for example `172.16.0.0/12` for a proxy in Docker) when it does not connect from loopback; see [trusted proxies](#trusted-proxies) |
 | `COTURN_PORT` | STUN / TURN port; defaults to `3478` |
 | `MIN_PORT` / `MAX_PORT` | TURN media port range; defaults to `50000`–`60000` |
 | `COTURN_AUTH_SECRET` | Signing secret shared by signaling and Coturn; never enter it in clients |
 | `COTURN_STATELESS_NONCE_SECRET` | Separately generated, persistent nonce secret |
-| `CROSSDESK_DATA_DIR` | Host data/certificate directory; defaults to `/var/lib/crossdesk` |
+| `CROSSDESK_DATA_DIR` | Host data directory (database, plus certificates when `CROSSDESK_TLS=1`); defaults to `/var/lib/crossdesk` |
 | `CROSSDESK_LOG_DIR` | Host application-log directory; defaults to `/var/log/crossdesk` |
 
 A `.env` generated by `--init-config` already contains both secrets. To fill them manually, run the following twice and use the two different outputs for the two secret fields above:
@@ -152,7 +163,8 @@ Allow these ports through the host firewall and cloud security group:
 
 | Port | Protocol | Purpose |
 | --- | --- | --- |
-| `CROSSDESK_SERVER_PORT`, default `9099` | TCP | WSS, status API, and admin dashboard |
+| `443` on your reverse proxy | TCP | `wss://`, HTTPS status API, and admin dashboard (default, `CROSSDESK_TLS=0`) |
+| `CROSSDESK_SERVER_PORT`, default `9099` | TCP | Signaling, status API, and admin dashboard: plain WS / HTTP by default, so keep it closed to the public and reachable only by the proxy; open it publicly only with `CROSSDESK_TLS=1` (WSS / HTTPS) |
 | `COTURN_PORT`, default `3478` | TCP / UDP | STUN / TURN |
 | `MIN_PORT`–`MAX_PORT`, default `50000`–`60000` | UDP | TURN media relay |
 
@@ -165,7 +177,7 @@ sudo docker compose up -d --no-build
 sudo docker compose ps
 ```
 
-`crossdesk_server` creates its certificate and database on first startup; `crossdesk_coturn` waits for the certificate files. The Compose health check only verifies that the key/certificate files exist. Also verify the status API below and an actual client connection.
+`crossdesk_server` creates its database on first startup (and, with `CROSSDESK_TLS=1`, its certificate). The Compose health check only requires the key/certificate files when `CROSSDESK_TLS=1`. The Coturn container no longer mounts certificates and runs with `--no-tls --no-dtls`, the same as the binary install; clients only use `turn:` over UDP / TCP. Also verify the status API below and an actual client connection.
 
 All connection examples below use the Compose default, **9099**. If you change it, update subsequent URLs and client settings as well. Running the binary directly without a port argument defaults to **9090**.
 
@@ -185,11 +197,74 @@ The current parser accepts `stun:` and `turn:` URLs. TURN supports UDP / TCP; ST
 
 Clients advertising `ice_config_version: 1` receive a complete, expiring session configuration; its endpoints replace their local ICE list. The server also provides legacy temporary TURN credentials for compatible older clients. Configure backup STUN / TURN servers here so native and Web clients receive the same list. Recreate the signaling container after changing `.env`; changing endpoints does not migrate an already established media path.
 
+<a id="reverse-proxy"></a>
+
+## Reverse proxy (HTTPS / WSS)
+
+With the default `CROSSDESK_TLS=0` the server speaks plain WS / HTTP. Put an HTTPS reverse proxy in front to provide `wss://` signaling and `https://` for the admin dashboard and status API; clients then connect to the proxy's domain (usually port 443). The proxy must pass WebSocket upgrades and ordinary HTTP (`/admin`, `/api/stats`) through to the server's plain port, and should keep idle WebSocket connections open for a long time.
+
+nginx (replace the domain, certificate paths, and `9099` with your `CROSSDESK_SERVER_PORT`):
+
+```nginx
+# http {} context (for example /etc/nginx/conf.d/crossdesk.conf)
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      close;
+}
+
+server {
+    listen 443 ssl;
+    server_name crossdesk.example.com;
+
+    ssl_certificate     /etc/letsencrypt/live/crossdesk.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/crossdesk.example.com/privkey.pem;
+
+    location / {
+        proxy_pass http://127.0.0.1:9099;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        # Keep idle WebSocket connections open
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+    }
+}
+```
+
+Caddy obtains certificates automatically and handles WebSocket upgrades and forwarding headers by default:
+
+```caddyfile
+crossdesk.example.com {
+    reverse_proxy 127.0.0.1:9099
+}
+```
+
+Notes:
+
+- **Keep the plain port private.** The server's own port carries unencrypted traffic. Open only `443` (the proxy) to the internet, and block `CROSSDESK_SERVER_PORT` in the firewall and cloud security group; a proxy on the same host reaches it over `127.0.0.1`.
+- **Admin dashboard over HTTPS only.** The dashboard's session cookie has the `Secure` flag, so open `https://<proxy domain>/admin` (or `https://<EXTERNAL_IP>:<port>/admin` with `CROSSDESK_TLS=1`). Logging in at plain `http://ip:port/admin` does not persist.
+- **TURN is separate.** The proxy only carries signaling and HTTP; STUN / TURN (`3478`, `50000`–`60000/UDP`) still connect directly to Coturn.
+
+<a id="trusted-proxies"></a>
+
+### Trusted proxies and client IPs
+
+Rate limiting, login risk control, and logs need the real client IP. By default the server uses the TCP peer address. For connections whose TCP peer is listed in `CROSSDESK_TRUSTED_PROXIES` (comma or space separated IPs or CIDRs, default `127.0.0.1,::1`; empty trusts none), the client IP is taken from `X-Forwarded-For`, walking right to left and skipping trusted proxies, or from `X-Real-IP` when that header is absent. Headers from any other peer are ignored.
+
+- If the proxy runs in Docker or on another host, add its address or CIDR, for example `CROSSDESK_TRUSTED_PROXIES=127.0.0.1,::1,172.16.0.0/12`. Otherwise every client appears as the proxy's address and shares one rate-limit budget.
+- Connections from trusted proxies are exempt from the per-source handshake admission limit (`CROSSDESK_HANDSHAKE_SOURCE_*`) because many clients share the proxy's address; the global limits still apply.
+- Only list proxies you control, and make sure they overwrite or append `X-Forwarded-For` as in the example above.
+
 <a id="clients"></a>
 
 ## Certificates and client setup
 
-### Trust your server's certificate
+**With the default `CROSSDESK_TLS=0`**, configure clients to use the reverse proxy's domain and port (typically `443`). If the proxy uses a publicly trusted certificate such as Let's Encrypt, clients need no custom root certificate and you can skip the certificate sections below. The remainder of this section (certificate files, root import, rotation) applies to **`CROSSDESK_TLS=1`**.
+
+### Trust your server's certificate (`CROSSDESK_TLS=1`)
 
 Default files are stored under `${CROSSDESK_DATA_DIR}/certs/`:
 
@@ -226,9 +301,9 @@ After manually installing the root certificate profile on an iPhone or iPad, ope
 
 <a id="certificate-rotation"></a>
 
-### Replace certificates issued by the old generator
+### Replace certificates issued by the old generator (`CROSSDESK_TLS=1`)
 
-The old generator issued server certificates valid for 3650 days. iOS rejects them even when the device trusts the root. Run `openssl x509 -in api.crossdesk.cn_bundle.crt -noout -dates` to check the server certificate's validity dates. The current version issues server certificates valid for 825 days. Schedule replacement before expiry.
+Applies only when built-in TLS is on. The old generator issued server certificates valid for 3650 days. iOS rejects them even when the device trusts the root. Run `openssl x509 -in api.crossdesk.cn_bundle.crt -noout -dates` to check the server certificate's validity dates. The current version issues server certificates valid for 825 days. Schedule replacement before expiry.
 
 1. On the server, run `crossdesk_server --generate-certs <EXTERNAL_IP> <absolute-path-to-new-empty-directory>`, substituting the actual IP and directory. With Docker, run `sudo docker run --rm -v <new-dir>:/out crossdesk/crossdesk-server:<release-tag> --generate-certs <EXTERNAL_IP> /out`. Each run creates a new root and server certificate and never overwrites existing files.
 2. Distribute the new directory's `api.crossdesk.cn_root.crt` to all clients and enable trust for it. Keep the old root trusted until the switch is complete.
@@ -238,27 +313,34 @@ The old generator issued server certificates valid for 3650 days. iOS rejects th
 ### Configure the controller and host
 
 1. In the desktop client, open **Settings → General → Self-Hosted Config**.
-2. Enter the server IP/hostname and signaling port `9099`, then confirm. The address field takes no URL scheme, path, or port. Current clients receive TURN endpoints from the server; there is no separate TURN-port field.
+2. Enter the server IP/hostname and signaling port, then confirm: the reverse proxy's domain and `443` by default, or `EXTERNAL_IP` and the server port (for example `9099`) with `CROSSDESK_TLS=1`. The address field takes no URL scheme, path, or port. Current clients receive TURN endpoints from the server; there is no separate TURN-port field.
 3. Enable **Self-Hosted Config** and click **Save** in the parent settings window. Configure both clients to use the same server.
-4. After trusting the certificate, reconnect the clients and wait for a server connection. Use the host's currently displayed ID and password.
+4. With built-in TLS, trust the certificate first (not needed for a publicly trusted proxy certificate); then reconnect the clients and wait for a server connection. Use the host's currently displayed ID and password.
 
 The desktop client uses the **system trust store** and has no certificate-file picker in this dialog. Recheck the device ID after switching servers. Current desktop builds enable SRTP automatically for browser interoperability.
 
-- **Web:** set `window.CROSSDESK_CONFIG.signalingUrl` before loading the main script. Follow the [Web deployment guide](https://github.com/kunkundi/crossdesk-web-client/blob/HEAD/docs/DEPLOYMENT_EN.md#configuration); the browser must also trust the WSS certificate. Session ICE endpoints come from the server.
-- **Native mobile clients:** configure the same signaling host and port in the app's server settings. Certificate handling depends on the platform; a system-trusted CA certificate is recommended, particularly on Android. See the [iOS](https://github.com/kunkundi/crossdesk/tree/HEAD/apps/ios) and [Android](https://github.com/kunkundi/crossdesk/tree/HEAD/apps/android) app guides for platform-specific setup.
+- **Web:** set `window.CROSSDESK_CONFIG.signalingUrl` before loading the main script. Follow the [Web deployment guide](https://github.com/kunkundi/crossdesk-web-client/blob/HEAD/docs/DEPLOYMENT_EN.md#configuration); the endpoint is the proxy's `wss://` URL by default, and with built-in TLS the browser must also trust the WSS certificate. Session ICE endpoints come from the server.
+- **Native mobile clients:** configure the same signaling host and port in the app's server settings. Certificate handling depends on the platform; a system-trusted CA certificate (for example on the reverse proxy) is recommended, particularly on Android. See the [iOS](https://github.com/kunkundi/crossdesk/tree/HEAD/apps/ios) and [Android](https://github.com/kunkundi/crossdesk/tree/HEAD/apps/android) app guides for platform-specific setup.
 
 <a id="stats"></a>
 
 ## Status API
 
-`GET /stats` and `GET /api/stats` share the WSS HTTPS port, return aggregate statistics, allow cross-origin reads, and **do not require admin login**. Check from the server with the command below. Replace the example IP and adjust the root-certificate path if you changed the data directory:
+`GET /stats` and `GET /api/stats` share the signaling port (and the reverse proxy's HTTPS endpoint), return aggregate statistics, allow cross-origin reads, and **do not require admin login**. Through the reverse proxy, or directly on the server's plain port when `CROSSDESK_TLS=0`:
+
+```bash
+curl --fail https://your-domain.example.com/stats
+curl --fail http://127.0.0.1:9099/stats
+```
+
+With `CROSSDESK_TLS=1`, replace the example IP and adjust the root-certificate path if you changed the data directory:
 
 ```bash
 curl --fail --cacert /var/lib/crossdesk/certs/api.crossdesk.cn_root.crt \
   https://203.0.113.10:9099/stats
 ```
 
-For a domain with a trusted CA certificate:
+With `CROSSDESK_TLS=1` and a domain with a trusted CA certificate:
 
 ```bash
 curl --fail https://your-domain.example.com:9099/stats

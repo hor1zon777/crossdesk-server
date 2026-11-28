@@ -24,6 +24,7 @@ CONFIG="/etc/crossdesk/crossdesk.env"
 EXTERNAL_IP_ARG=""
 INTERNAL_IP_ARG=""
 PORT_ARG=""
+TLS_ARG="" # 空：保持配置；1 / 0：写入 CROSSDESK_TLS
 WITH_COTURN=0
 OPEN_FIREWALL=0
 ASSUME_YES=0
@@ -37,6 +38,7 @@ COTURN_DROPIN="/etc/systemd/system/coturn.service.d/10-crossdesk-keepalive.conf"
 MANAGED_MARK="# 由 CrossDesk install.sh 管理"
 
 NEW_CONFIG=0
+TLS_ENABLED=0
 TMP_DIR=""
 
 # ---------------------------------------------------------------- 输出工具
@@ -72,6 +74,9 @@ CrossDesk Server 一键安装脚本
                             （访问 api.ipify.org / icanhazip.com / ipip.net 等）。
   --internal-ip <IP>        Coturn 监听的本机网卡地址，默认自动探测
   --port <端口>             信令端口（CROSSDESK_SERVER_PORT），默认 9099
+  --tls                     启用内置 TLS（WSS / HTTPS，自签名证书，CROSSDESK_TLS=1）
+  --no-tls                  关闭内置 TLS，以明文 WS / HTTP 监听，由反向代理负责 HTTPS
+                            （新安装的默认值；升级时保持已有配置）
   --with-coturn             同时安装并配置 Coturn（TURN 中继），并为其开启保活
   --open-firewall           自动在 ufw / firewalld 中放通所需端口
   --version <tag>           安装指定版本，默认 ${VERSION}
@@ -108,6 +113,8 @@ parse_args() {
       --external-ip) EXTERNAL_IP_ARG="${2:?--external-ip 缺少参数}"; shift ;;
       --internal-ip) INTERNAL_IP_ARG="${2:?--internal-ip 缺少参数}"; shift ;;
       --port) PORT_ARG="${2:?--port 缺少参数}"; shift ;;
+      --tls) TLS_ARG=1 ;;
+      --no-tls) TLS_ARG=0 ;;
       --with-coturn) WITH_COTURN=1 ;;
       --open-firewall) OPEN_FIREWALL=1 ;;
       --version) VERSION="${2:?--version 缺少参数}"; shift ;;
@@ -434,11 +441,23 @@ ensure_config() {
   [[ -z "$PORT_ARG" ]] || set_conf CROSSDESK_SERVER_PORT "$PORT_ARG"
   [[ -n "$(get_conf CROSSDESK_SERVER_PORT)" ]] || set_conf CROSSDESK_SERVER_PORT 9099
 
+  # 内置 TLS：旧版本始终启用 TLS，升级时为缺少该项的旧配置补上 1，避免已部署的客户端失联。
+  if [[ -n "$TLS_ARG" ]]; then
+    set_conf CROSSDESK_TLS "$TLS_ARG"
+  elif ! grep -q "^CROSSDESK_TLS=" "$CONFIG"; then
+    set_conf CROSSDESK_TLS "$([[ $NEW_CONFIG -eq 1 ]] && echo 0 || echo 1)"
+    [[ $NEW_CONFIG -eq 1 ]] || info "已有配置未设置 CROSSDESK_TLS，按旧版行为写入 CROSSDESK_TLS=1（使用 --no-tls 可关闭）"
+  fi
+
   chown "root:$SERVICE_USER" "$CONFIG"
   chmod 640 "$CONFIG"
 
   PORT="$(get_conf CROSSDESK_SERVER_PORT)"
   valid_port "$PORT" || die "配置中的 CROSSDESK_SERVER_PORT 无效: $PORT"
+  case "$(get_conf CROSSDESK_TLS)" in
+    1 | true | yes | on) TLS_ENABLED=1 ;;
+    *) TLS_ENABLED=0 ;;
+  esac
   DATA_DIR="$(conf_or CROSSDESK_DATA_DIR /var/lib/crossdesk)"
   LOG_DIR="$(conf_or CROSSDESK_LOG_DIR /var/log/crossdesk)"
   safe_dir "$DATA_DIR" || die "CROSSDESK_DATA_DIR 必须是专用的绝对路径: $DATA_DIR"
@@ -618,8 +637,8 @@ EOF
 # ---------------------------------------------------------------- 防火墙
 
 firewall_rules() {
-  # 输出 "端口 协议" 列表
-  printf '%s tcp\n' "$PORT"
+  # 输出 "端口 协议" 列表；关闭内置 TLS 时信令端口只应由反向代理访问，不对外放通。
+  [[ $TLS_ENABLED -eq 0 ]] || printf '%s tcp\n' "$PORT"
   local turn_port min_port max_port
   turn_port="$(conf_or COTURN_PORT 3478)"
   min_port="$(conf_or MIN_PORT 50000)"
@@ -650,11 +669,19 @@ print_summary() {
   admin_pass="$(get_conf ADMIN_PASSWORD)"
   printf '\n%s==================== 安装完成 ====================%s\n' "$C_OK" "$C_END"
   printf '版本:       %s\n' "$NEW_VERSION"
-  printf '信令地址:   %s:%s\n' "$external" "$PORT"
+  if [[ $TLS_ENABLED -eq 1 ]]; then
+    printf '信令地址:   wss://%s:%s\n' "$external" "$PORT"
+  else
+    printf '信令地址:   ws://127.0.0.1:%s（内置 TLS 已关闭，请用反向代理对外提供 wss / https）\n' "$PORT"
+  fi
   printf '配置文件:   %s\n' "$CONFIG"
-  printf '根证书:     %s/certs/api.crossdesk.cn_root.crt（导入到每台客户端）\n' "$DATA_DIR"
+  [[ $TLS_ENABLED -eq 0 ]] || printf '根证书:     %s/certs/api.crossdesk.cn_root.crt（导入到每台客户端）\n' "$DATA_DIR"
   if [[ -n "$admin_user" && -n "$admin_pass" ]]; then
-    printf '管理后台:   https://%s:%s/admin\n' "$external" "$PORT"
+    if [[ $TLS_ENABLED -eq 1 ]]; then
+      printf '管理后台:   https://%s:%s/admin\n' "$external" "$PORT"
+    else
+      printf '管理后台:   https://<反向代理域名>/admin\n'
+    fi
     if [[ $NEW_CONFIG -eq 1 ]]; then
       printf '管理员:     %s / %s（请妥善保存）\n' "$admin_user" "$admin_pass"
     else
@@ -671,6 +698,7 @@ print_summary() {
   printf '\n请确认云服务商安全组已放通:\n'
   local port proto
   while read -r port proto; do printf '  %-12s %s\n' "$port" "$proto"; done < <(firewall_rules)
+  [[ $TLS_ENABLED -eq 1 ]] || printf '  %-12s %s\n' "443" "tcp（反向代理，自行配置）"
   if [[ $WITH_COTURN -eq 0 ]] && ! systemctl is-active --quiet coturn 2>/dev/null; then
     printf '\n%s提示:%s 未安装 TURN 中继，无法 P2P 直连的客户端将连接失败。\n' "$C_WARN" "$C_END"
     printf '      重新执行并加上 --with-coturn 即可自动安装 Coturn。\n'

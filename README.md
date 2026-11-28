@@ -1,6 +1,6 @@
 # CrossDesk Server
 
-为 [CrossDesk](https://github.com/kunkundi/crossdesk) 提供设备注册、在线状态、远程会话信令与临时 TURN 凭据，内置 Web 管理后台。信令使用 WSS，设备资料、在线状态与活动会话使用 SQLite 持久化。
+为 [CrossDesk](https://github.com/kunkundi/crossdesk) 提供设备注册、在线状态、远程会话信令与临时 TURN 凭据，内置 Web 管理后台。信令默认以明文 WS / HTTP 监听，由你的 HTTPS 反向代理（nginx / Caddy 等）对外提供 `wss://`，也可开启内置 TLS；设备资料、在线状态与活动会话使用 SQLite 持久化。
 
 [English](README_EN.md) · [下载发布配置](https://github.com/kunkundi/crossdesk-server/releases) · [Docker 镜像](https://hub.docker.com/r/crossdesk/crossdesk-server/tags) · [客户端](https://github.com/kunkundi/crossdesk) · [Web 客户端](https://github.com/kunkundi/crossdesk-web-client)
 
@@ -15,7 +15,7 @@
 
 | 组件 | 职责 |
 | --- | --- |
-| CrossDesk Server | WSS 信令、设备身份与密码验证、在线状态、会话协调、临时 TURN 凭据 |
+| CrossDesk Server | WebSocket 信令（经反向代理对外为 WSS）、设备身份与密码验证、在线状态、会话协调、临时 TURN 凭据 |
 | Coturn | 在客户端无法直连时中继媒体与数据；由独立容器运行 |
 | SQLite | 保存设备记录、在线状态及活动会话信息 |
 | Web 管理后台 | 在线与日活指标、客户端与会话管理，设备数据查询 / 导出 / 清理 |
@@ -39,17 +39,17 @@ curl -fsSL https://github.com/hor1zon777/crossdesk-server/releases/latest/downlo
 
 也可以手动安装：
 
-从 [Release](https://github.com/hor1zon777/crossdesk-server/releases) 下载对应架构的 `crossdesk_server-linux-amd64` / `crossdesk_server-linux-arm64`，它是自包含的单个可执行文件（管理后台已内嵌，证书与数据库首次启动自动生成）：
+从 [Release](https://github.com/hor1zon777/crossdesk-server/releases) 下载对应架构的 `crossdesk_server-linux-amd64` / `crossdesk_server-linux-arm64`，它是自包含的单个可执行文件（管理后台已内嵌，数据库首次启动自动生成；仅在 `CROSSDESK_TLS=1` 时才生成自签名证书）：
 
 ```sh
 sudo install -m 755 crossdesk_server-linux-amd64 /usr/local/bin/crossdesk_server
 sudo mkdir -p /etc/crossdesk
 sudo crossdesk_server --init-config /etc/crossdesk/crossdesk.env   # 自动生成随机密钥
-sudo vi /etc/crossdesk/crossdesk.env                               # 填写 EXTERNAL_IP
+sudo vi /etc/crossdesk/crossdesk.env                               # 填写 EXTERNAL_IP；默认 CROSSDESK_TLS=0
 sudo crossdesk_server --config /etc/crossdesk/crossdesk.env
 ```
 
-TURN 中继需另行运行 Coturn（发行版软件包或容器均可）。从零开始的分步说明见 [二进制部署教程](docs/BINARY_DEPLOYMENT.md)（含 systemd、Coturn、防火墙、升级与常见问题），全部参数见 [单文件部署指南](docs/DEPLOYMENT.md#single-binary)。
+默认 `CROSSDESK_TLS=0`，服务只监听明文 WS / HTTP，需要在前面放一个 HTTPS 反向代理，见[反向代理与客户端](#clients)；不想部署反代时可设置 `CROSSDESK_TLS=1` 启用内置 TLS。TURN 中继需另行运行 Coturn（发行版软件包或容器均可）。从零开始的分步说明见 [二进制部署教程](docs/BINARY_DEPLOYMENT.md)（含 systemd、Coturn、防火墙、升级与常见问题），全部参数见 [单文件部署指南](docs/DEPLOYMENT.md#single-binary)。
 
 ### 方式二：Docker Compose（含 Coturn）
 
@@ -67,7 +67,8 @@ openssl rand -hex 32
 
 | 默认端口 | 协议 | 服务 |
 | --- | --- | --- |
-| `9099` | TCP | WSS 信令、HTTPS 状态接口及后台 |
+| `443`（反向代理） | TCP | 对外的 WSS 信令、HTTPS 状态接口及后台 |
+| `9099`（仅 `CROSSDESK_TLS=1` 时对外放通） | TCP | 信令端口；默认明文，只应让反向代理访问，不要暴露到公网 |
 | `3478` | TCP / UDP | STUN / TURN |
 | `50000`–`60000` | UDP | TURN 中继 |
 
@@ -80,26 +81,30 @@ sudo docker compose up -d --no-build
 sudo docker compose ps
 ```
 
-首次启动生成证书与数据库，随后按下文完成**证书信任与客户端配置**。Compose 健康检查仅检查证书文件，仍需验证 HTTPS 与真实远控连接。Compose 默认端口为 `9099`，独立二进制默认端口为 `9090`。
+首次启动创建数据库（`CROSSDESK_TLS=1` 时同时生成证书），随后按下文配置**反向代理与客户端**。Compose 健康检查只确认密钥就绪（开启 TLS 时另需证书文件存在），仍需验证 HTTPS 与真实远控连接。Compose 默认端口为 `9099`，独立二进制默认端口为 `9090`。
+
+> **从旧版升级：** 旧版始终启用内置 TLS，新版默认关闭。一键安装脚本升级时检测到配置里没有 `CROSSDESK_TLS` 会自动写入 `CROSSDESK_TLS=1`，保持原行为；**Docker Compose 用户**使用旧 `.env` 升级前，需自行添加 `CROSSDESK_TLS=1`，否则服务会切换为明文 WS / HTTP，原有客户端将无法连接。
 
 [完整部署指南](docs/DEPLOYMENT.md) · [自定义 ICE / TURN 节点](docs/DEPLOYMENT.md#ice)
 
 <a id="clients"></a>
 <a id="证书与客户端连接"></a>
 
-## 证书与客户端
+## 反向代理与客户端
 
-自动生成的证书只覆盖 `EXTERNAL_IP`。将本次部署的 `${CROSSDESK_DATA_DIR}/certs/api.crossdesk.cn_root.crt` 导入各客户端信任库；使用域名时需提供匹配的证书链和私钥。修改 `.env` 的 IP 不会重新生成已有证书。
+默认（`CROSSDESK_TLS=0`）服务只提供明文 WS / HTTP，请用 nginx、Caddy 等在前面终结 TLS 并转发到信令端口，对外使用 `wss://域名` 与 `https://域名`。代理需要转发 WebSocket 升级，并带上 `X-Forwarded-For` / `X-Real-IP`，同时在 `CROSSDESK_TRUSTED_PROXIES`（默认 `127.0.0.1,::1`）中信任代理地址，服务端才能取得真实客户端 IP。信令端口只给代理访问，不要对公网放通。[nginx / Caddy 配置示例](docs/DEPLOYMENT.md#reverse-proxy)
 
-桌面端打开 **设置 → 常规 → 自建服务配置**，填写主机和信令端口，确认返回后勾选启用并**保存**；两端必须使用同一服务器，TURN 地址由服务端下发。Web 的 WSS 地址与浏览器证书信任见 [Web 部署指南](https://github.com/kunkundi/crossdesk-web-client/blob/HEAD/docs/DEPLOYMENT.md#configuration)。
+桌面端打开 **设置 → 常规 → 自建服务配置**，填写反向代理的域名和端口（通常为 `443`），确认返回后勾选启用并**保存**；两端必须使用同一服务器，TURN 地址由服务端下发。代理使用公共受信任证书（如 Let's Encrypt）时，客户端无需导入任何根证书。Web 的 WSS 地址见 [Web 部署指南](https://github.com/kunkundi/crossdesk-web-client/blob/HEAD/docs/DEPLOYMENT.md#configuration)。
 
-[证书文件、各系统信任命令与客户端配置](docs/DEPLOYMENT.md#clients)
+**内置 TLS 模式（`CROSSDESK_TLS=1`）：** 服务直接提供 WSS / HTTPS，首次启动自动生成只覆盖 `EXTERNAL_IP` 的自签名证书。将 `${CROSSDESK_DATA_DIR}/certs/api.crossdesk.cn_root.crt` 导入各客户端信任库，客户端填写 `EXTERNAL_IP` 与信令端口；使用域名时需提供匹配的证书链和私钥。修改 `.env` 的 IP 不会重新生成已有证书。
+
+[反向代理、证书文件、各系统信任命令与客户端配置](docs/DEPLOYMENT.md#clients)
 
 <a id="admin"></a>
 
 ## 后台管理
 
-在 `.env` 中**同时设置** `ADMIN_USERNAME` 和 `ADMIN_PASSWORD`，执行 `sudo docker compose up -d --no-build` 重新创建容器，然后打开 `https://你的服务器:9099/admin`。
+在 `.env` 中**同时设置** `ADMIN_USERNAME` 和 `ADMIN_PASSWORD`，执行 `sudo docker compose up -d --no-build` 重新创建容器，然后打开 `https://<反代域名>/admin`（`CROSSDESK_TLS=1` 时为 `https://<EXTERNAL_IP>:9099/admin`）。后台登录 Cookie 带 `Secure` 标志，**必须通过 HTTPS 访问**；直接用 `http://IP:端口/admin` 登录无法保持会话。
 
 | 页面 | 用途 |
 | --- | --- |
@@ -113,7 +118,14 @@ sudo docker compose ps
 
 ## 检查服务状态
 
-替换示例 IP，并使用本次部署的根证书；自定义数据目录时同步调整路径：
+在服务器上可直接访问明文端口，从外部则通过反向代理的域名检查：
+
+```sh
+curl --fail http://127.0.0.1:9099/stats                  # 本机，直连信令端口
+curl --fail https://crossdesk.example.com/stats          # 经反向代理
+```
+
+`CROSSDESK_TLS=1` 时改用 HTTPS 与本次部署的根证书；替换示例 IP，自定义数据目录时同步调整路径：
 
 ```sh
 curl --fail --cacert /var/lib/crossdesk/certs/api.crossdesk.cn_root.crt \
@@ -127,7 +139,7 @@ curl --fail --cacert /var/lib/crossdesk/certs/api.crossdesk.cn_root.crt \
 ## 日常维护
 
 - 持久化数据与日志目录，默认 `/var/lib/crossdesk` 和 `/var/log/crossdesk`。应用日志写入文件，Compose 容器日志已关闭。
-- 升级前备份 `.env`、`compose.yaml`、证书与数据库。密码验证成功后会升级旧摘要，旧服务端无法验证升级后的记录，回滚需使用升级前备份。
+- 升级前备份 `.env`、`compose.yaml`、数据库（启用内置 TLS 时还有证书）。密码验证成功后会升级旧摘要，旧服务端无法验证升级后的记录，回滚需使用升级前备份。
 - 按部署规模核对留存与容量。默认日志保留 185 天、离线设备 180 天后清理、信令连接上限 8,192；这些是配置默认值，不是吞吐保证。
 
 [日志与升级](docs/OPERATIONS.md) · [认证、恢复、容量、留存与备份](docs/OPERATIONS.md#operations)

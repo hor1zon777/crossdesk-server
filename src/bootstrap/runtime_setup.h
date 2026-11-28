@@ -27,9 +27,10 @@ struct PrepareResult {
   bool prepared_coturn_log_dir = false;
 };
 
-// 创建数据 / 证书 / 数据库 / 日志目录；证书缺失时依据 EXTERNAL_IP 生成；
-// 设置了 CROSSDESK_COTURN_LOG_OWNER（如 65534:65534）时准备 Coturn 日志子目录。
-PrepareResult PrepareRuntime(const RuntimePaths& paths);
+// 创建数据 / 数据库 / 日志目录；启用 TLS 时还会创建证书目录，并在证书缺失时
+// 依据 EXTERNAL_IP 生成；设置了 CROSSDESK_COTURN_LOG_OWNER（如 65534:65534）
+// 时准备 Coturn 日志子目录。
+PrepareResult PrepareRuntime(const RuntimePaths& paths, bool tls_enabled);
 
 // 生成带随机密钥的配置模板（dotenv 格式）。
 std::string BuildConfigTemplate();

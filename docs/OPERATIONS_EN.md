@@ -27,6 +27,8 @@ sudo docker compose pull
 sudo docker compose up -d --no-build
 ```
 
+**TLS default change:** built-in TLS is now off by default (`CROSSDESK_TLS=0`, plain WS / HTTP behind your own HTTPS reverse proxy). Installs made with `install.sh` keep TLS automatically. Docker Compose users must add `CROSSDESK_TLS=1` to `.env` before upgrading to keep serving WSS / HTTPS directly; an old `.env` without it switches to plain mode. The Coturn container also no longer mounts certificates and runs with `--no-tls --no-dtls`.
+
 `docker compose restart` does not apply changed environment variables or images. Signaling logs append to `${CROSSDESK_LOG_DIR}/crossdesk-server_YYYY-MM-DD.log`; Coturn uses `coturn/turn_YYYY-MM-DD.log` in that directory. Filenames follow the process local date (UTC in the default containers); select an existing date file when viewing logs. The new Compose configuration disables Docker log copies so size-only rotation cannot bypass retention. `docker compose logs` no longer serves these logs. To diagnose startup failures, stop the original signaling container to avoid a port conflict, then use `sudo docker compose run --rm --service-ports crossdesk-server` to see attached startup output.
 
 Connection diagnostics help investigate a running process that cannot reliably accept clients:
@@ -38,7 +40,7 @@ Connection diagnostics help investigate a running process that cannot reliably a
 | `Connection diagnostics` | First emitted after approximately 5 seconds, then every 60 seconds and on shutdown; summarizes connections, FDs, backlogs, and cumulative errors |
 | `Signal event loop delayed` | Reports maintenance timer delays of at least 5 seconds |
 
-Warnings for admission pauses, accept/resource errors, pre-open failures, and event loop delays are limited to one per category per 30 seconds. Recovery records are paired only with reported pauses. `*_total` counters accumulate since process startup even when warnings are suppressed; `*_limit_checks_total` counts checks hitting a limit, not rejected clients. `unopened` includes WebSocket handshakes, ordinary HTTPS requests, and their cleanup. `fd_open` is measured when logging; `fd_estimated` is the admission estimate, with its sample age in `fd_sample_age_ms`. A value of `-1` means unavailable or unlimited. `expired_handles` and `oldest_unopened_ms` help identify retained or stalled connections.
+Warnings for admission pauses, accept/resource errors, pre-open failures, and event loop delays are limited to one per category per 30 seconds. Recovery records are paired only with reported pauses. `*_total` counters accumulate since process startup even when warnings are suppressed; `*_limit_checks_total` counts checks hitting a limit, not rejected clients. `unopened` includes WebSocket handshakes, ordinary HTTP / HTTPS requests, and their cleanup. `fd_open` is measured when logging; `fd_estimated` is the admission estimate, with its sample age in `fd_sample_age_ms`. A value of `-1` means unavailable or unlimited. `expired_handles` and `oldest_unopened_ms` help identify retained or stalled connections.
 
 ### Device password protection
 
@@ -74,7 +76,7 @@ Join failures preserve reasons recognized by released desktops: wrong passwords 
 
 Other Join rejections retain the legacy `Remote unavailable` reason so old clients stop waiting (their UI displays offline). New clients must prefer `error_code`: `AUTHENTICATION_THROTTLED`, `CREDENTIAL_SERVICE_BUSY`, `CREDENTIAL_RATE_LIMITED`, `NOT_AUTHENTICATED`, `REMOTE_UNAVAILABLE`, displaying and honoring `retry_after` when present. Authentication diagnostics count error codes; empty-password prompts are not authentication failures. Login and query failures retain their generic reason.
 
-For unverified clients, the source is the TCP peer IP without its port; request fields and `X-Forwarded-For` are not trusted. Unverified connections behind one NAT or reverse proxy share a source quota. Counters are local to one server process and reset on restart; multiple instances need coordinated limits in a trusted gateway or shared store. Each dimension holds at most 16,384 records and rejects new verification keys at capacity until expired records free space.
+For unverified clients, the source is the client IP without its port: the TCP peer address, or, when the peer is listed in `CROSSDESK_TRUSTED_PROXIES` (default `127.0.0.1,::1`), the address taken from `X-Forwarded-For` (right to left, skipping trusted proxies) or `X-Real-IP`. Request fields and forwarding headers from other peers are never trusted. If your reverse proxy is not on loopback (another host, or Docker), add its address or CIDR to `CROSSDESK_TRUSTED_PROXIES`; otherwise all clients share the proxy's quota. Unverified connections behind one NAT share a source quota. Counters are local to one server process and reset on restart; multiple instances need coordinated limits in a trusted gateway or shared store. Each dimension holds at most 16,384 records and rejects new verification keys at capacity until expired records free space.
 
 Registration must explicitly use an empty device ID (native clients), `web` (Web clients), or `cli` (CLI controllers). Logging in with an unknown or expired ID returns the generic authentication failure instead of assigning a replacement ID. Clients must reset their local identity to register again.
 
@@ -149,7 +151,7 @@ Identity peers opt in at login with `announcement_sync_version=2`. Matching `cat
 
 Keeping 2000 devices online does not require 2000 authentication threads. Only operations that verify passwords use these workers. Start with two, measure throughput on the deployment machine, and increase only with CPU headroom for TLS, heartbeats and database work. Each active Argon2id calculation needs approximately 19 MiB of algorithm memory; waiting requests do not allocate it. Password-based burst recovery time is approximately the request count divided by measured completion throughput, also constrained by source quotas. Choose a deadline covering that recovery time. Shared-egress deployments need source capacity, source rate and deadlines considered together.
 
-Existing `.env` settings override new defaults: an existing `CROSSDESK_MAX_CONNECTIONS=2048` remains 2048. The requested TCP listen backlog is 4096, subject to the OS limit, while concurrent unopened connections remain capped at 128. These settings cover signaling and reconnect recovery; sustained online operation, concurrent remote sessions and TURN bandwidth still need tests on the deployment machine.
+Existing `.env` settings override new defaults: an existing `CROSSDESK_MAX_CONNECTIONS=2048` remains 2048. The requested TCP listen backlog is 4096, subject to the OS limit, while concurrent unopened connections remain capped at 128. Connections from a trusted reverse proxy are exempt from the per-source handshake admission limit (`CROSSDESK_HANDSHAKE_SOURCE_CONCURRENCY` / `CROSSDESK_HANDSHAKE_SOURCE_PER_MINUTE`) because many clients share its address; global handshake and connection limits still apply. Keep the proxy's `proxy_read_timeout` long (for example `3600s`) so idle WebSocket connections are not cut. These settings cover signaling and reconnect recovery; sustained online operation, concurrent remote sessions and TURN bandwidth still need tests on the deployment machine.
 
 `Credential capacity` logs effective authentication settings. `Credential diagnostics` reports `active`, `waiting`, `queue_full_total`, `source_full_total`, `expired_total`, `source_rate_waits_total` and calculation timing every minute. `Connection diagnostics` also counts successful logins, authentication failures, busy responses, failure-cooldown responses and authentication timeouts. Persistent queue growth means arrivals exceed processing throughput; increasing workers alone cannot resolve source-rate waits.
 
@@ -178,7 +180,7 @@ SQLite uses `secure_delete` and attempts a nonblocking WAL checkpoint after dele
 
 ### Backups and migration
 
-Back up `.env`, `compose.yaml`, and `certs/` plus `db/` under `${CROSSDESK_DATA_DIR}`. These backups include keys and the device database. This example uses the default data directory and stops services for a consistent archive; remote connections are interrupted during the backup:
+Back up `.env`, `compose.yaml`, and `db/` under `${CROSSDESK_DATA_DIR}`, plus `certs/` when `CROSSDESK_TLS=1` (with TLS off the directory does not exist; drop `certs` from the command below, and back up your reverse proxy configuration and certificates separately). These backups include keys and the device database. This example uses the default data directory and stops services for a consistent archive; remote connections are interrupted during the backup:
 
 ```bash
 sudo docker compose stop
@@ -187,16 +189,18 @@ sudo tar -czf "$backup_file" .env compose.yaml -C /var/lib/crossdesk certs db
 sudo docker compose up -d --no-build
 ```
 
-For migration, restore the matching files on the destination host, check mount paths and permissions, then start. A changed public IP/hostname also requires updating certificates and client addresses. For older deployments with custom paths, point `CROSSDESK_DATA_DIR` and `CROSSDESK_LOG_DIR` at the existing directories.
+For migration, restore the matching files on the destination host, check mount paths and permissions, then start. A changed public IP/hostname also requires updating client addresses, and, with `CROSSDESK_TLS=1`, the certificates. For older deployments with custom paths, point `CROSSDESK_DATA_DIR` and `CROSSDESK_LOG_DIR` at the existing directories.
 
 ### Common issues
 
 | Symptom | Check |
 | --- | --- |
 | Configuration validation fails | Required IPs and both secrets are set, and files belong to the same release |
-| Certificate generation / database writes fail | Signaling logs and writable mount paths; the default image starts as root, so adjust ownership for the actual UID/GID only when changing container users or similar settings |
+| Certificate generation (`CROSSDESK_TLS=1`) / database writes fail | Signaling logs and writable mount paths; the default image starts as root, so adjust ownership for the actual UID/GID only when changing container users or similar settings |
 | Coturn cannot bind | `INTERNAL_IP` belongs to a host interface and the ports are available |
-| Client TLS errors | System root trust, validity dates, and matching IP/hostname; editing the IP does not update existing certificates |
+| Client TLS errors | Behind a reverse proxy: the proxy's certificate is publicly trusted and valid for the domain the client uses. With `CROSSDESK_TLS=1`: system root trust, validity dates, and matching IP/hostname; editing the IP does not update existing certificates |
+| Clients connect but drop when idle, or every client shares one rate limit | The proxy forwards `Upgrade` / `Connection` headers and has a long `proxy_read_timeout`; the proxy's address or CIDR is listed in `CROSSDESK_TRUSTED_PROXIES` |
+| Clients stopped connecting after an upgrade | TLS is off by default now; add `CROSSDESK_TLS=1` to keep WSS / HTTPS on the server port, or put an HTTPS reverse proxy in front |
 | Server connected, remote device offline | Both clients use the same service, the host is running, and its current ID was copied |
 | P2P and relay both fail | Client relay setting/version, matching TURN shared secrets, and relay/media firewall ports |
-| Dashboard disabled / login fails | Both admin variables reached the container, the container was recreated, and the browser uses HTTPS |
+| Dashboard disabled / login fails | Both admin variables reached the container, the container was recreated, and the browser uses HTTPS (the session cookie is `Secure`: open `https://<proxy domain>/admin`, not plain `http://ip:port/admin`) |

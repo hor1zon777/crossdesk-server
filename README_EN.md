@@ -1,6 +1,6 @@
 # CrossDesk Server
 
-Device registration, presence, remote-session signaling, and temporary TURN credentials for [CrossDesk](https://github.com/kunkundi/crossdesk), with a built-in Web admin dashboard. Signaling uses WSS; device records, presence, and active sessions are persisted in SQLite.
+Device registration, presence, remote-session signaling, and temporary TURN credentials for [CrossDesk](https://github.com/kunkundi/crossdesk), with a built-in Web admin dashboard. Signaling uses WS / WSS (HTTPS is normally terminated by your reverse proxy; built-in TLS is optional); device records, presence, and active sessions are persisted in SQLite.
 
 [中文](README.md) · [Release files](https://github.com/kunkundi/crossdesk-server/releases) · [Docker images](https://hub.docker.com/r/crossdesk/crossdesk-server/tags) · [Desktop client](https://github.com/kunkundi/crossdesk) · [Web client](https://github.com/kunkundi/crossdesk-web-client)
 
@@ -15,7 +15,7 @@ Device registration, presence, remote-session signaling, and temporary TURN cred
 
 | Component | Responsibility |
 | --- | --- |
-| CrossDesk Server | WSS signaling, device identities and password verification, presence, session coordination, and temporary TURN credentials |
+| CrossDesk Server | WS / WSS signaling, device identities and password verification, presence, session coordination, and temporary TURN credentials |
 | Coturn | Relays media and data when clients cannot connect directly; runs in a separate container |
 | SQLite | Stores device records, presence, and active session information |
 | Web admin dashboard | Online/daily activity metrics, client/session management, device-data queries, export, and cleanup |
@@ -39,13 +39,13 @@ The script falls back to GitHub mirrors when GitHub is unreachable. If the scrip
 
 Or install manually:
 
-Download `crossdesk_server-linux-amd64` / `crossdesk_server-linux-arm64` from a [Release](https://github.com/hor1zon777/crossdesk-server/releases). It is a self-contained executable: the admin dashboard is embedded, and certificates and the database are created on first start:
+Download `crossdesk_server-linux-amd64` / `crossdesk_server-linux-arm64` from a [Release](https://github.com/hor1zon777/crossdesk-server/releases). It is a self-contained executable: the admin dashboard is embedded, and the database is created on first start. Built-in TLS is **off** by default (plain WS / HTTP); put an HTTPS reverse proxy in front for `wss://` / `https://` (see the [reverse proxy section](docs/DEPLOYMENT_EN.md#reverse-proxy)), or set `CROSSDESK_TLS=1` to serve WSS / HTTPS with a generated self-signed certificate:
 
 ```sh
 sudo install -m 755 crossdesk_server-linux-amd64 /usr/local/bin/crossdesk_server
 sudo mkdir -p /etc/crossdesk
 sudo crossdesk_server --init-config /etc/crossdesk/crossdesk.env   # generates random secrets
-sudo vi /etc/crossdesk/crossdesk.env                               # set EXTERNAL_IP
+sudo vi /etc/crossdesk/crossdesk.env                               # set EXTERNAL_IP (CROSSDESK_TLS=0 by default)
 sudo crossdesk_server --config /etc/crossdesk/crossdesk.env
 ```
 
@@ -61,13 +61,14 @@ openssl rand -hex 32
 openssl rand -hex 32
 ```
 
-Edit `.env` before starting. Keep the fixed release image tag, set `EXTERNAL_IP` to the public IP and `INTERNAL_IP` to a local address Coturn can bind. Put the two different generated secrets in `COTURN_AUTH_SECRET` and `COTURN_STATELESS_NONCE_SECRET`; alternatively, `docker run --rm --network host <image> --init-config > .env` writes a `.env` with random secrets. The source repository uses [`.env.example`](.env.example) instead of the release asset's `env.example`; its image defaults to `latest`, so select a fixed tag for deployment.
+Edit `.env` before starting. Keep the fixed release image tag, set `EXTERNAL_IP` to the public IP (with TLS off it only supplies the default STUN/TURN address) and `INTERNAL_IP` to a local address Coturn can bind. Put the two different generated secrets in `COTURN_AUTH_SECRET` and `COTURN_STATELESS_NONCE_SECRET`; alternatively, `docker run --rm --network host <image> --init-config > .env` writes a `.env` with random secrets. The source repository uses [`.env.example`](.env.example) instead of the release asset's `env.example`; its image defaults to `latest`, so select a fixed tag for deployment.
 
 Open the configured ports in both the firewall and cloud security group:
 
 | Default port | Protocol | Service |
 | --- | --- | --- |
-| `9099` | TCP | WSS signaling, HTTPS stats, and admin |
+| `443` (reverse proxy) | TCP | `wss://` signaling, HTTPS stats, and admin. With `CROSSDESK_TLS=0` (default), keep the plain `9099` off the public internet and expose only the proxy |
+| `9099` | TCP | Signaling, stats, and admin (plain WS / HTTP by default; WSS / HTTPS with `CROSSDESK_TLS=1`). Open publicly only when `CROSSDESK_TLS=1` |
 | `3478` | TCP / UDP | STUN / TURN |
 | `50000`–`60000` | UDP | TURN relay |
 
@@ -80,17 +81,21 @@ sudo docker compose up -d --no-build
 sudo docker compose ps
 ```
 
-The first start creates certificates and a database. Then complete **certificate trust and client setup** below. Compose's health check only checks certificate files; verify HTTPS and an actual remote session too. The Compose port defaults to `9099`; the standalone binary defaults to `9090`.
+The first start creates the database (and, with `CROSSDESK_TLS=1`, certificates). Then configure your [reverse proxy](docs/DEPLOYMENT_EN.md#reverse-proxy) and complete **client setup** below. Compose's health check only checks the signaling port (plus certificate files when `CROSSDESK_TLS=1`); verify the proxied HTTPS endpoint and an actual remote session too. The Compose port defaults to `9099`; the standalone binary defaults to `9090`.
+
+> **Upgrading:** TLS is now off by default. Installs made with `install.sh` keep `CROSSDESK_TLS=1` automatically. Docker Compose users must add `CROSSDESK_TLS=1` to `.env` to keep the old WSS / HTTPS behaviour; otherwise the server switches to plain WS / HTTP.
 
 [Full deployment guide](docs/DEPLOYMENT_EN.md) · [Custom ICE / TURN endpoints](docs/DEPLOYMENT_EN.md#ice)
 
 <a id="clients"></a>
 
-## Certificates and clients
+## Reverse proxy, certificates and clients
 
-The generated certificate covers only `EXTERNAL_IP`. Import your deployment's root certificate from `${CROSSDESK_DATA_DIR}/certs/api.crossdesk.cn_root.crt` into each client's trust store. For a custom domain, supply a matching certificate chain and key. Changing the IP in `.env` does not regenerate existing certificates.
+**Default (`CROSSDESK_TLS=0`)**: the server listens on plain WS / HTTP. Put nginx, Caddy or similar in front to provide `wss://` / `https://` (see the [reverse proxy example](docs/DEPLOYMENT_EN.md#reverse-proxy)). Clients connect to the proxy's domain (usually port 443); with a publicly trusted certificate such as Let's Encrypt, no root certificate needs to be imported. The proxy's address must be listed in `CROSSDESK_TRUSTED_PROXIES` (default `127.0.0.1,::1`) so the real client IP is read from `X-Forwarded-For` / `X-Real-IP`.
 
-In the desktop client, open **Settings → General → Self-Hosted Config**, enter the host and signaling port, confirm, enable the checkbox, and **Save**. Both peers must use the same server. TURN endpoints are supplied by the server. For Web, configure the WSS endpoint and browser certificate trust using the [Web guide](https://github.com/kunkundi/crossdesk-web-client/blob/HEAD/docs/DEPLOYMENT_EN.md#configuration).
+**Built-in TLS (`CROSSDESK_TLS=1`)**: the generated certificate covers only `EXTERNAL_IP`. Import your deployment's root certificate from `${CROSSDESK_DATA_DIR}/certs/api.crossdesk.cn_root.crt` into each client's trust store. For a custom domain, supply a matching certificate chain and key. Changing the IP in `.env` does not regenerate existing certificates.
+
+In the desktop client, open **Settings → General → Self-Hosted Config**, enter the host and signaling port (the proxy domain and `443` by default, or `EXTERNAL_IP` and the server port with built-in TLS), confirm, enable the checkbox, and **Save**. Both peers must use the same server. TURN endpoints are supplied by the server. For Web, configure the WSS endpoint (and, with built-in TLS, browser certificate trust) using the [Web guide](https://github.com/kunkundi/crossdesk-web-client/blob/HEAD/docs/DEPLOYMENT_EN.md#configuration).
 
 [Certificate files, trust commands, and platform setup](docs/DEPLOYMENT_EN.md#clients)
 
@@ -98,7 +103,7 @@ In the desktop client, open **Settings → General → Self-Hosted Config**, ent
 
 ## Admin dashboard
 
-Set **both** `ADMIN_USERNAME` and `ADMIN_PASSWORD` in `.env`, recreate the container with `sudo docker compose up -d --no-build`, then open `https://your-server:9099/admin`.
+Set **both** `ADMIN_USERNAME` and `ADMIN_PASSWORD` in `.env`, recreate the container with `sudo docker compose up -d --no-build`, then open `https://your-proxy-domain/admin` (or `https://your-server:9099/admin` with `CROSSDESK_TLS=1`). The login cookie carries the `Secure` flag, so the dashboard must be opened over HTTPS; a plain `http://ip:port/admin` login will not persist.
 
 | Page | Purpose |
 | --- | --- |
@@ -112,7 +117,14 @@ See the [admin guide](docs/ADMIN_EN.md) for metric definitions, recovery behavio
 
 ## Check service health
 
-Replace the example IP and use your deployment's root certificate (adjust the path if needed):
+Through the reverse proxy (default), or directly on the local plain port on the server itself:
+
+```sh
+curl --fail https://your-proxy-domain/stats
+curl --fail http://127.0.0.1:9099/stats
+```
+
+With `CROSSDESK_TLS=1`, replace the example IP and use your deployment's root certificate (adjust the path if needed):
 
 ```sh
 curl --fail --cacert /var/lib/crossdesk/certs/api.crossdesk.cn_root.crt \
@@ -126,7 +138,7 @@ curl --fail --cacert /var/lib/crossdesk/certs/api.crossdesk.cn_root.crt \
 ## Maintenance
 
 - Persist the data and log directories. Defaults are `/var/lib/crossdesk` and `/var/log/crossdesk`; application logs are written to files, with Compose container logging disabled.
-- Before upgrades, back up `.env`, `compose.yaml`, certificates, and the database. Password hashes are upgraded after successful verification; an older server cannot read upgraded hashes, so rollback requires a pre-upgrade backup.
+- Before upgrades, back up `.env`, `compose.yaml`, certificates (if `CROSSDESK_TLS=1`), and the database. Password hashes are upgraded after successful verification; an older server cannot read upgraded hashes, so rollback requires a pre-upgrade backup.
 - Review retention and capacity for your deployment. Defaults include 185-day logs, 180-day offline-device cleanup, and 8,192 signaling connections; these are configuration defaults, not a throughput guarantee.
 
 [Logs and upgrades](docs/OPERATIONS_EN.md) · [Authentication, recovery, capacity, retention, and backups](docs/OPERATIONS_EN.md#operations)

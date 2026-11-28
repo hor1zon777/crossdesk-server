@@ -121,17 +121,27 @@ void RestorePersistedRemoteControlSessions(
 
 SignalServer::SignalServer()
     : SignalServer(9090, "/var/lib/crossdesk/certs",
-                   "/var/lib/crossdesk/db/crossdesk-server.db") {}
+                   "/var/lib/crossdesk/db/crossdesk-server.db", false) {}
 
 SignalServer::SignalServer(uint16_t port, std::string certs_dir,
-                           std::string db_path)
-    : port_(port), certs_dir_(std::move(certs_dir)),
+                           std::string db_path, bool tls_enabled)
+    : port_(port), certs_dir_(std::move(certs_dir)), tls_enabled_(tls_enabled),
+      trusted_proxies_(TrustedProxies::Parse(
+          std::getenv("CROSSDESK_TRUSTED_PROXIES")
+              ? EnvString("CROSSDESK_TRUSTED_PROXIES")
+              : "127.0.0.1,::1")),
       announcement_interval_ms_(
           EnvMillis("CROSSDESK_ANNOUNCEMENT_INTERVAL_MS", 250, 10, 60000)) {
   LOG_INFO(
-      "Starting CrossDesk Signaling Server on port {}, certs_dir: {}, "
+      "Starting CrossDesk Signaling Server on port {}, tls={}, certs_dir: {}, "
       "db_path: {}",
-      port_, certs_dir_, db_path);
+      port_, tls_enabled_ ? "enabled" : "disabled",
+      tls_enabled_ ? certs_dir_ : "(unused)", db_path);
+  LOG_INFO("Trusted reverse proxies (X-Forwarded-For / X-Real-IP): {}",
+           trusted_proxies_.Describe());
+  if (!tls_enabled_)
+    LOG_WARN("TLS disabled: serving plain WS/HTTP; terminate TLS at a reverse "
+             "proxy before exposing this port");
 
   DevicePassword::CheckSupport();
   credential_worker_count_ = EnvMillis("CROSSDESK_AUTH_WORKERS", 2, 1, 32);
@@ -162,8 +172,10 @@ SignalServer::SignalServer(uint16_t port, std::string certs_dir,
                                         std::placeholders::_2));
   server_.set_http_handler(
       std::bind(&SignalServer::OnHttp, this, std::placeholders::_1));
-  server_.set_tls_init_handler(
-      std::bind(&SignalServer::OnTlsInit, this, std::placeholders::_1));
+  // 不设置 TLS 初始化回调时，dual_socket 让所有连接走明文。
+  if (tls_enabled_)
+    server_.set_tls_init_handler(
+        std::bind(&SignalServer::OnTlsInit, this, std::placeholders::_1));
   server_.set_ping_handler([this](websocketpp::connection_hdl hdl, std::string payload) {
     if (!OnHeartbeat(hdl, {})) return false;
     heartbeat_frame_bytes_ += 2 + payload.size();  // Automatic unmasked Pong.
@@ -295,6 +307,15 @@ context_ptr SignalServer::OnTlsInit(websocketpp::connection_hdl) {
   return std::atomic_load(&tls_context_);
 }
 
+// Network thread only, before the connection's first worker hand-off.
+void SignalServer::ResolveForwardedSource(ConnectionState& state,
+                                          const server::connection_ptr& con) {
+  const auto client = trusted_proxies_.ResolveClient(
+      con->get_request_header("X-Forwarded-For"),
+      con->get_request_header("X-Real-IP"));
+  if (!client.empty()) state.source_address = client;
+}
+
 void SignalServer::ReloadTlsContext() {
   const auto cert = certs_dir_ + "/api.crossdesk.cn_bundle.crt";
   const auto key = certs_dir_ + "/api.crossdesk.cn.key";
@@ -393,7 +414,9 @@ void SignalServer::CompleteHandshake(
     const std::shared_ptr<ConnectionState>& state, bool success) {
   if (!state->handshake_pending) return;
   state->handshake_pending = false;
-  auto it = handshake_sources_.find(state->source_address);
+  auto it = state->handshake_source.empty()
+                ? handshake_sources_.end()
+                : handshake_sources_.find(state->handshake_source);
   if (it != handshake_sources_.end()) {
     auto& source = it->second;
     if (source.active) --source.active;
@@ -660,13 +683,18 @@ void SignalServer::AcceptNext() {
             asio::ip::make_address_v4(asio::ip::v4_mapped, address.to_v6());
       source_address = address.to_string();
     }
-    if (!AdmitSource(source_address)) {
+    // A trusted proxy multiplexes many clients; per-source admission would
+    // throttle all of them together. Global handshake limits still apply.
+    const bool via_proxy = trusted_proxies_.Contains(source_address);
+    if (!via_proxy && !AdmitSource(source_address)) {
       socket->close(peer_error);
       AcceptNext();
       return;
     }
     auto state = std::make_shared<ConnectionState>();
     state->source_address = source_address;
+    state->via_trusted_proxy = via_proxy;
+    if (!via_proxy) state->handshake_source = source_address;
     server::connection_ptr con;
     try {
       con = server_.get_connection();
@@ -708,11 +736,17 @@ bool SignalServer::OnOpen(websocketpp::connection_hdl hdl) {
   auto it = connections_.find(hdl);
   if (it == connections_.end()) return false;
   auto& state = *it->second;
+  if (state.via_trusted_proxy) {
+    websocketpp::lib::error_code ec;
+    auto con = server_.get_con_from_hdl(hdl, ec);
+    if (!ec) ResolveForwardedSource(state, con);
+  }
   state.opened = true;
   CompleteHandshake(it->second, true);
   ++diagnostics_.opened;
   state.last_heartbeat = Clock::now();
-  LOG_INFO("Websocket connection [{}] opened", state.id);
+  LOG_INFO("Websocket connection [{}] opened source={}", state.id,
+           state.source_address);
   return true;
 }
 
@@ -897,6 +931,7 @@ void SignalServer::OnHttp(websocketpp::connection_hdl hdl) {
   auto it = connections_.find(hdl);
   if (it == connections_.end()) return;
   CompleteHandshake(it->second, true);
+  if (it->second->via_trusted_proxy) ResolveForwardedSource(*it->second, con);
   const auto resource = con->get_resource();
   const bool admin = AdminController::IsAdminRoute(resource);
   if (!admin && resource != "/stats" && resource != "/api/stats") {
@@ -1145,7 +1180,7 @@ void SignalServer::ScheduleMaintenance() {
     }
     ScheduleRuntimeHeartbeat();
     ScheduleRetentionCleanup();
-    if (now >= next_tls_reload_ && !tls_job_pending_) {
+    if (tls_enabled_ && now >= next_tls_reload_ && !tls_job_pending_) {
       tls_job_pending_ = maintenance_worker_->Submit([this] {
         try {
           ReloadTlsContext();
@@ -1196,8 +1231,9 @@ void SignalServer::Stop() {
 }
 
 void SignalServer::Run() {
-  ReloadTlsContext();  // Invalid startup configuration is a process-level
-                       // error.
+  if (tls_enabled_)
+    ReloadTlsContext();  // Invalid startup configuration is a process-level
+                         // error.
   fd_usage_ = ReadFileDescriptorUsage();
   const auto configured_max_connections = max_connections_;
   if (fd_usage_.soft_limit >= 0) {
