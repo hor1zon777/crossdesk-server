@@ -207,7 +207,9 @@ require_root() {
 
 check_platform() {
   [[ "$(uname -s)" == "Linux" ]] || die "仅支持 Linux"
-  have systemctl && [[ -d /run/systemd/system ]] || die "未检测到 systemd，无法注册系统服务"
+  if ! have systemctl || [[ ! -d /run/systemd/system ]]; then
+    die "未检测到 systemd，无法注册系统服务"
+  fi
   case "$(uname -m)" in
     x86_64 | amd64) ARCH="amd64" ;;
     aarch64 | arm64) ARCH="arm64" ;;
@@ -684,7 +686,9 @@ uninstall() {
   log_dir="$(conf_or CROSSDESK_LOG_DIR /var/log/crossdesk)"
 
   if [[ "$ACTION" == "purge" ]]; then
-    { safe_dir "$data_dir" && safe_dir "$log_dir"; } || die "数据或日志目录不是专用路径，拒绝删除: $data_dir $log_dir"
+    if ! safe_dir "$data_dir" || ! safe_dir "$log_dir"; then
+      die "数据或日志目录不是专用路径，拒绝删除: $data_dir $log_dir"
+    fi
     printf '将删除：%s、%s、%s 以及用户 %s\n' "$CONFIG" "$data_dir" "$log_dir" "$SERVICE_USER"
     confirm "确认删除所有数据？此操作不可恢复" || die "已取消"
   fi
