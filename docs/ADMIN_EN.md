@@ -18,7 +18,19 @@ Set both `ADMIN_USERNAME` and `ADMIN_PASSWORD` in `.env`, then run `sudo docker 
 | Active Sessions → Disconnect | Confirm to disconnect the selected session; devices stay online |
 | Refresh lists / Logout | Refresh manually / sign out |
 
-The top navigation includes **Overview** (`/admin/overview`) for metrics, clients and active sessions; **Data management** (`/admin/data`) for querying, exporting and cleaning device records; **Risk controls** (`/admin/risk`) for password restrictions; and **About** (`/admin/about`) for the server version, project description, license and project links. Each page supports direct links, reloads and browser back/forward navigation. If authentication is required, signing in opens the originally requested page. `/admin` continues to show the overview by default.
+The top navigation includes **Overview** (`/admin/overview`) for metrics, clients and active sessions; **Data management** (`/admin/data`) for querying, exporting and cleaning device records; **Accounts** (`/admin/accounts`) manages user accounts and their devices; **Risk controls** (`/admin/risk`) for password restrictions; and **About** (`/admin/about`) for the server version, project description, license and project links. Each page supports direct links, reloads and browser back/forward navigation. If authentication is required, signing in opens the originally requested page. `/admin` continues to show the overview by default.
+
+### Accounts
+
+Open **Accounts** (`/admin/accounts`) to search accounts by username (substring) or bound device ID (exact), 50 per page, refreshed every 15 seconds. The list shows device counts (online / total), active sessions and creation time; click a username to expand the bound devices with name, ID, platform and status.
+
+- **Create account**: enter a username and an optional password; an empty password generates a 12-character one. Use this to provision accounts when self-registration is disabled (`CROSSDESK_ACCOUNT_REGISTRATION=0`).
+- **Reset password**: enter a new password or leave it empty to generate one. The password is shown once; hand it over through a secure channel. All client tokens for the account are revoked and users must sign in again; device bindings are kept.
+- **Unbind**: removes one device from the account and revokes the tokens issued to it. Other account devices can no longer connect to it without a password.
+- **Sign out everywhere**: revokes all tokens and unbinds all devices, for example after a credential leak.
+- **Delete account**: deletes the account with all bindings and tokens. Devices themselves are unaffected and remain reachable with their device passwords.
+
+The API is `GET /api/admin/accounts` (`search`, `offset`, or `account_id` for one account with its devices) and `POST /api/admin/accounts`. POST requires an admin session, JSON and `X-CrossDesk-CSRF`. Actions: `{"action":"create","username":"alice","password":""}`, `{"action":"reset_password","account_id":1,"password":""}`, `{"action":"unbind_device","account_id":1,"device_id":"123456789"}`, `{"action":"sign_out_all","account_id":1}`, `{"action":"delete","account_id":1}`. Successful actions log the administrator, action and account. See the [operations guide](OPERATIONS_EN.md#accounts-and-password-free-control-within-an-account) for the account protocol.
 
 ### Device risk controls
 

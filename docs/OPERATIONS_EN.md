@@ -90,20 +90,26 @@ Controller sessions use this challenge protocol with `C-B` in both `user_id` and
 
 ### Accounts and password-free control within an account
 
-Accounts are available only on WSS connections authenticated with a device key (see above). They bind the connection's verified device ID B, never the `C-B` name or a source IP. The database adds `accounts` (lower-case usernames, Argon2id password digests) and `account_devices` (device → account; one account per device, up to 200 devices per account). Deleting a device identity (expiry or admin cleanup) removes its account binding through a trigger.
+After signing in to the same account on any client (desktop, Android, iOS, HarmonyOS, CLI or Web), users can see the account's controllable devices and connect without entering a device ID or password. The database has three tables: `accounts` (lower-case usernames, Argon2id password digests), `account_devices` (device → account; one account per device, up to 200 devices per account) and `account_sessions` (SHA-256 digests of session tokens; plaintext is never stored). Deleting a device identity (expiry or admin cleanup) removes its binding and the tokens issued to it through triggers.
+
+**Credentials**: successful sign-in or registration returns an `account_token` (32 random bytes as 64 lower-case hex characters, valid for 180 days, up to 200 sessions per account). Device keys are optional: any signed-in signaling connection may use accounts, including password-authenticated devices and temporary Web/CLI/mobile identities. Only authenticated persistent devices (key-verified, or signed in with a password or reconnect token) are bound to an account as controllable devices; mobile, Web and CLI clients should send `"bind_device": false`.
 
 Signaling messages (each may carry a `request_id` of at most 64 bytes, echoed in the response; failures return `status: "failed"` and an `error_code`):
 
 | Request | Fields | Notes |
 | --- | --- | --- |
-| `account_register` | `username`, `password`, optional `device_name` | Usernames are 3–32 characters of `[A-Za-z0-9_.@-]`, case-insensitive; passwords are 8–128 bytes. Success creates the account and binds the current device. Returns `REGISTRATION_DISABLED` when `CROSSDESK_ACCOUNT_REGISTRATION=0` |
-| `account_login` | `username`, `password`, optional `device_name` | Binds the current device to the account, replacing any earlier binding |
-| `account_logout` | — | Removes the current device's account binding |
-| `account_devices` | optional `device_name` | Returns `logged_in`, `username` and `devices[]` (`id`, `name`, `platform`, `version`, `online`, `self`) |
+| `account_register` | `username`, `password`, optional `device_name`, `bind_device` (default true), `client` | Usernames are 3–32 characters of `[A-Za-z0-9_.@-]`, case-insensitive; passwords are 8–128 bytes. Success returns `account_token`, `token_expires_at` and `device_bound`. Returns `REGISTRATION_DISABLED` when `CROSSDESK_ACCOUNT_REGISTRATION=0` |
+| `account_login` | Same as above | Returns a token; binds the connection's persistent device when `bind_device` is true, replacing any earlier binding |
+| `account_devices` | optional `account_token`, `device_name` | Returns `logged_in`, `username`, `device_bound` and `devices[]` (`id`, `name`, `platform`, `version`, `online`, `self`). Without a token, the connection's device binding is used; invalid tokens return `ACCOUNT_SESSION_INVALID` |
+| `account_logout` | optional `account_token`, `unbind_device` (default true) | Revokes the token; by default also unbinds the current device and revokes its tokens |
+| `account_change_password` | `old_password`, `new_password`, optional `account_token` | Verifies the current password; keeps the current token, revokes all others and keeps device bindings |
+| `account_remove_device` | `device_id`, optional `account_token` | Removes the device from the account and revokes its tokens; returns `DEVICE_NOT_FOUND` for devices outside the account |
 
-Registration and login hashing use the existing credential queue and `CROSSDESK_AUTH_*` quotas. Failed logins count against the password failure limiter with the verified device as source and `account:<username>` as target; the dashboard shows them as "Account login". Administrator source rules also apply. Unknown usernames still perform one equivalent hash. Connections without device-key authentication receive `DEVICE_KEY_REQUIRED`.
+Registration, sign-in and password-change hashing use the existing credential queue and `CROSSDESK_AUTH_*` quotas. Failures count against the password failure limiter with the verified device ID or source IP as source and `account:<username>` as target; the dashboard shows them as "Account login". Administrator source rules also apply. Unknown usernames still perform one equivalent hash.
 
-To connect, the controller sends `join_transmission` as `C-B` without a password (`transmission_id` is `A` or `A@`). If B is key-verified, not blocked by a risk rule, and A and B belong to the same account, the server admits the request without reading A's password or using a credential worker. Otherwise the existing `PASSWORD_REQUIRED` behavior applies. Host-side policies such as trusted-devices-only still apply. Signing out or deleting a device revokes password-free access immediately; established sessions are unaffected.
+**Connecting**: the controller sets the join password to `acct-v1:<token>` (`transmission_id` is `A@acct-v1:<token>`). If the token is valid, not blocked by a risk rule, and A is bound to the token's account, the server admits the request without reading A's password or using a credential worker. The optional device-key method still works: a key-verified controller `C-B` sending an empty password is admitted when A and B share an account. Otherwise the existing `PASSWORD_REQUIRED` response applies and clients fall back to the password prompt. No MiniRTC changes are needed. Host-side policies such as trusted-devices-only still apply. Signing out, removing a device, changing or resetting the password, or deleting the account revokes the affected tokens immediately; established sessions are unaffected.
+
+**Dashboard**: the `/admin/accounts` page (API `/api/admin/accounts`) searches accounts by username or bound device ID, shows device, online and active-session counts with device details, and provides these actions (writes require a CSRF token and are audit-logged): create an account (useful when self-registration is disabled), reset the password (empty generates a 12-character password shown once; revokes all tokens and keeps device bindings), unbind a device, sign out everywhere (revokes all tokens and unbinds all devices), and delete the account.
 
 ### Dedicated reconnect credentials
 

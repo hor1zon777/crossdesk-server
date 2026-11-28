@@ -31,6 +31,17 @@
 .risk-table button { min-height: 32px; font-size: 12px; padding: 5px 10px; white-space: nowrap; }
 .risk-pager { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 16px 20px; border-top: 1px solid var(--border); }
 .risk-pager div { display: flex; gap: 8px; }
+.accounts-fields { display: grid; grid-template-columns: minmax(160px, 1fr) minmax(160px, 1fr) auto; align-items: end; gap: 12px; margin-top: 16px; }
+.accounts-fields label { display: flex; flex-direction: column; gap: 7px; font-size: 12px; color: var(--muted); }
+.accounts-fields input { width: 100%; color: #202d3d; }
+.accounts-status { margin-top: 10px; overflow-wrap: anywhere; font-family: ui-monospace, SFMono-Regular, monospace; font-size: 13px; }
+.accounts-total { align-self: center; }
+.accounts-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.accounts-devices { background: #f8fafc; }
+.accounts-device { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 6px 0; overflow-wrap: anywhere; }
+.accounts-device + .accounts-device { border-top: 1px solid var(--border); }
+.link-button { background: none; border: none; padding: 0; min-height: 0; color: #202d3d; font-weight: 600; cursor: pointer; text-align: left; }
+@media (max-width: 600px) { .accounts-fields { grid-template-columns: 1fr; } }
 #risk-status:not(:empty) { color: #087f78; margin-top: 12px; font-size: 13px; }
 @media (max-width: 1050px) { .risk-fields { grid-template-columns: 1fr 2fr 1fr; } .risk-fields label:nth-child(4) { grid-column: span 2; } }
 @media (max-width: 600px) { .risk-summary { gap: 8px; } .risk-summary .panel { padding: 12px; flex-direction: column; align-items: flex-start; font-size: 11px; } .risk-fields { grid-template-columns: 1fr; } .risk-fields label:nth-child(4) { grid-column: auto; } .risk-add { padding: 16px; } }

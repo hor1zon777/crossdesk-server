@@ -84,10 +84,26 @@ struct AccountRecord {
   DevicePasswordRecord password;
 };
 
-// 设备当前绑定的账号；绑定只能由通过设备密钥验证的连接建立。
+// 设备当前绑定的账号，或账号令牌对应的账号（device_id 为签发令牌时绑定的设备）。
 struct DeviceAccount {
   int64_t account_id = 0;
   std::string username;
+  std::string device_id;
+};
+
+// 账号会话令牌：只返回一次明文，数据库只保存 SHA-256 摘要。
+struct AccountSession {
+  std::string token;
+  int64_t expires_at = 0;
+};
+
+struct AccountSummary {
+  int64_t account_id = 0;
+  std::string username;
+  int64_t created_at = 0;
+  int64_t device_count = 0;
+  int64_t online_count = 0;
+  int64_t session_count = 0;
 };
 
 struct AccountDeviceInfo {
@@ -246,6 +262,28 @@ class DeviceDBManager {
   // 两个不同的持久设备绑定在同一账号下时返回 true。
   bool SameAccount(const std::string& device_a, const std::string& device_b);
   std::vector<AccountDeviceInfo> ListAccountDevices(int64_t account_id);
+  // 会话令牌：设备密钥之外的账号凭据，适用于移动端、Web、CLI 及未启用密钥的设备。
+  static constexpr int64_t kAccountSessionSeconds = 180LL * 24 * 60 * 60;
+  static constexpr size_t kMaxAccountSessions = 200;
+  std::optional<AccountSession> IssueAccountSession(int64_t account_id,
+                                                    const std::string& device_id,
+                                                    const std::string& client);
+  std::optional<DeviceAccount> VerifyAccountSession(const std::string& token);
+  bool RevokeAccountSession(const std::string& token);
+  // keep_token 非空时保留该令牌（修改密码时保留当前会话）。
+  bool RevokeAccountSessions(int64_t account_id, const std::string& keep_token = "");
+  bool RevokeDeviceAccountSessions(const std::string& device_id);
+  // 仅当当前密码记录仍为 expected 时更新，防止并发修改互相覆盖。
+  bool UpdateAccountPassword(int64_t account_id, const DevicePasswordRecord& expected,
+                             const DevicePasswordRecord& replacement);
+  // 管理后台
+  std::vector<AccountSummary> ListAccounts(size_t limit, size_t offset,
+                                           const std::string& search);
+  int64_t CountAccounts(const std::string& search);
+  std::optional<AccountSummary> ReadAccountSummary(int64_t account_id);
+  bool SetAccountPassword(int64_t account_id, const DevicePasswordRecord& record);
+  bool UnbindAccountDevices(int64_t account_id);
+  bool DeleteAccount(int64_t account_id);
 
   bool SetUserDevices(const std::string& user_id,
                       const std::vector<std::string>& device_ids);

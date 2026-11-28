@@ -414,6 +414,23 @@ void DeviceDBManager::InitDB() {
       "DELETE FROM account_devices WHERE NOT EXISTS "
       "(SELECT 1 FROM devices WHERE devices.device_id=account_devices.device_id);",
       "initialize accounts");
+  ExecuteSchemaStatement(db_,
+      "CREATE TABLE IF NOT EXISTS account_sessions ("
+      "token_hash TEXT PRIMARY KEY, account_id INTEGER NOT NULL,"
+      "device_id TEXT NOT NULL DEFAULT '', client TEXT NOT NULL DEFAULT '',"
+      "created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL,"
+      "last_used_at INTEGER NOT NULL);"
+      "CREATE INDEX IF NOT EXISTS idx_account_sessions_account "
+      "ON account_sessions(account_id);"
+      "CREATE INDEX IF NOT EXISTS idx_account_sessions_device "
+      "ON account_sessions(device_id);"
+      // 设备身份被删除时，签发给该设备的账号令牌一并失效。
+      "CREATE TRIGGER IF NOT EXISTS account_session_device_delete "
+      "AFTER DELETE ON devices BEGIN "
+      "DELETE FROM account_sessions WHERE device_id=OLD.device_id; END;"
+      "DELETE FROM account_sessions WHERE expires_at <= CAST(strftime('%s','now') AS INTEGER) "
+      "OR NOT EXISTS (SELECT 1 FROM accounts a WHERE a.account_id=account_sessions.account_id);",
+      "initialize account sessions");
 
   // Older cleanup retained credentials after deleting their presence. Their
   // offline age is unknown, so start a fallback retention period at migration.

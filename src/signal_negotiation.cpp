@@ -1,4 +1,5 @@
 #include "signal_negotiation.h"
+#include "account_policy.h"
 #include "controller_identity.h"
 #include "session_recovery.h"
 
@@ -822,17 +823,15 @@ bool SignalNegotiation::join_transmission(websocketpp::connection_hdl hdl,
         AddConnectionIceConfig(message, host_id);
         send_msg_(host_hdl, message);
       };
-  if (password.empty() && ValidDeviceCredentials(transmission_id, password)) {
-    // 同一账号下的设备免密码：控制端必须通过设备密钥验证，且未被管理员风控规则拦截。
-    const auto controller = transmission_manager_->GetVerifiedDeviceId(hdl);
-    if (!controller.empty() && user_id == "C-" + controller) {
-      const auto manual = device_db_manager_->PasswordRiskDelay(source_address, controller);
-      if (manual && *manual == 0 &&
-          device_db_manager_->SameAccount(controller, transmission_id)) {
-        LOG_INFO("[{}] joins [{}] through account authorization", user_id, transmission_id);
-        admit_guest();
-        return true;
-      }
+  const bool account_join = password.empty() ||
+      password.rfind(account_policy::kJoinPrefix, 0) == 0;
+  if (account_join && ValidDeviceCredentials(transmission_id, password)) {
+    // 同一账号下的设备免密码：账号令牌，或（可选）经设备密钥验证的控制端。
+    // 不读取目标密码、不占用凭据线程；未授权时与旧版一样要求输入密码。
+    if (AccountAuthorizesJoin(hdl, user_id, transmission_id, password, source_address)) {
+      LOG_INFO("[{}] joins [{}] through account authorization", user_id, transmission_id);
+      admit_guest();
+      return true;
     }
     // Older desktops probe with ID@ to open their password dialog. This is
     // not a password guess: never read the target record, spend a credential

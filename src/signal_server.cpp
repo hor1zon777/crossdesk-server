@@ -1699,6 +1699,8 @@ void SignalServer::ProcessMessage(
       case "account_login"_H:
       case "account_logout"_H:
       case "account_devices"_H:
+      case "account_change_password"_H:
+      case "account_remove_device"_H:
         valid = signal_negotiation_->account_request(hdl, j, state->source_address,
                                                      dispatch);
         break;

@@ -10,7 +10,7 @@
 
 在 `.env` 中同时设置 `ADMIN_USERNAME` 和 `ADMIN_PASSWORD`，然后重新执行 `sudo docker compose up -d --no-build`。只设置其中一项不会启用后台。浏览器访问 **`https://服务器地址:9099/admin`**，信任证书后使用该账户登录。
 
-顶部导航中，**运行概览**（`/admin/overview`）查看指标、客户端及活动会话；**数据管理**（`/admin/data`）查询、导出和清理设备记录；**风控管理**（`/admin/risk`）管理密码认证限制；**关于**（`/admin/about`）查看服务端版本、项目简介、许可证和项目链接。各页面支持直接访问、刷新和浏览器前进／后退，未登录时先显示登录页，登录后进入原目标页面。`/admin` 仍默认显示运行概览。
+顶部导航中，**运行概览**（`/admin/overview`）查看指标、客户端及活动会话；**数据管理**（`/admin/data`）查询、导出和清理设备记录；**账号管理**（`/admin/accounts`）管理用户账号及其设备；**风控管理**（`/admin/risk`）管理密码认证限制；**关于**（`/admin/about`）查看服务端版本、项目简介、许可证和项目链接。各页面支持直接访问、刷新和浏览器前进／后退，未登录时先显示登录页，登录后进入原目标页面。`/admin` 仍默认显示运行概览。
 
 | 区域 / 入口 | 操作 |
 | --- | --- |
@@ -20,6 +20,18 @@
 | Active Sessions → Disconnect | 确认后断开所选会话；设备本身保持在线 |
 | Device data requests / 设备数据请求 | 按精确设备 ID 查询数据库摘要，导出 JSON，或清理离线设备的历史／身份数据 |
 | Refresh lists / Logout | 手动刷新列表 / 退出管理登录 |
+
+### 账号管理
+
+打开 **账号管理**（`/admin/accounts`），按用户名（包含匹配）或绑定设备 ID（精确匹配）搜索账号，每页 50 条，每 15 秒自动刷新。列表显示设备数（在线 / 全部）、有效会话数和创建时间；点击用户名展开已绑定设备的名称、ID、平台和在线状态。
+
+- **创建账号**：填写用户名和可选密码，留空则生成 12 位随机密码。关闭自助注册（`CROSSDESK_ACCOUNT_REGISTRATION=0`）后可用此方式分配账号。
+- **重置密码**：输入新密码，留空则自动生成。新密码仅在页面显示一次，请通过安全渠道转交用户。重置后该账号的所有客户端令牌失效，需要重新登录；已绑定的设备保持绑定。
+- **解绑**：从账号移除单台设备，并撤销签发给该设备的令牌。其他同账号设备随即不能再免密连接它。
+- **全部下线**：撤销全部令牌并解绑全部设备，适用于账号泄露等情况。
+- **删除账号**：删除账号、全部绑定和令牌。设备本身不受影响，仍可凭设备密码连接。
+
+接口为 `GET /api/admin/accounts`（参数 `search`、`offset`；或用 `account_id` 查询单个账号及设备）和 `POST /api/admin/accounts`。POST 要求管理登录、JSON 和 `X-CrossDesk-CSRF`，动作包括：`{"action":"create","username":"alice","password":""}`、`{"action":"reset_password","account_id":1,"password":""}`、`{"action":"unbind_device","account_id":1,"device_id":"123456789"}`、`{"action":"sign_out_all","account_id":1}`、`{"action":"delete","account_id":1}`。成功操作会记录管理员、动作和账号。账号协议说明见 [运维文档](OPERATIONS.md#账号与同账号免密远控)。
 
 ### 设备风控
 

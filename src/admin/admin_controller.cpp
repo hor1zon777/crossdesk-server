@@ -1,7 +1,10 @@
 #include "admin_controller.h"
+#include "account_policy.h"
 #include "session_recovery.h"
 #include "notification_service.h"
 #include "log.h"
+
+#include <openssl/rand.h>
 
 #include <algorithm>
 #include <asio/ip/address.hpp>
@@ -48,7 +51,21 @@ bool IsAdminPagePath(std::string path) {
   if (!path.empty() && path.back() == '/') path.pop_back();
   return path == "/admin" || path == "/admin/overview" ||
          path == "/admin/data" || path == "/admin/about" ||
-         path == "/admin/announcements" || path == "/admin/risk";
+         path == "/admin/announcements" || path == "/admin/risk" ||
+         path == "/admin/accounts";
+}
+
+// 管理员重置密码时生成的随机密码：12 位，去掉易混淆字符。
+std::string GenerateAccountPassword() {
+  constexpr char alphabet[] = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ23456789";
+  constexpr size_t size = sizeof(alphabet) - 1;
+  std::string result;
+  while (result.size() < 12) {
+    unsigned char byte = 0;
+    if (RAND_priv_bytes(&byte, 1) != 1) return {};
+    if (byte < 256 - 256 % size) result += alphabet[byte % size];
+  }
+  return result;
 }
 
 int HexValue(char ch) {
@@ -377,6 +394,7 @@ AdminHttpResponse AdminController::Handle(const AdminHttpRequest& request) {
   }
 
   if (path == "/api/admin/risk") return HandleRiskControl(request);
+  if (path == "/api/admin/accounts") return HandleAccounts(request);
 
   if (NotificationService::IsAdminRoute(path)) {
     if (!notifications_) return ErrorResponse(503, "notifications_unavailable");
@@ -551,6 +569,118 @@ AdminHttpResponse AdminController::HandleRiskControl(const AdminHttpRequest& req
   }
   LOG_INFO("Admin [{}] risk control [{}] scope [{}] target [{}]", auth_->Username(), action, scope, target);
   return JsonResponse(200, {{"ok", true}, {"target", target}});
+}
+
+AdminHttpResponse AdminController::HandleAccounts(const AdminHttpRequest& request) {
+  if (!db_) return ErrorResponse(503, "accounts_unavailable");
+  auto summary_json = [](const AccountSummary& item) {
+    return json{{"account_id", item.account_id}, {"username", item.username},
+                {"created_at", item.created_at}, {"device_count", item.device_count},
+                {"online_count", item.online_count}, {"session_count", item.session_count}};
+  };
+  if (request.method == "GET") {
+    const auto params = ParseQueryParams(ResourceQuery(request.resource));
+    const auto id = params.find("account_id");
+    if (id != params.end()) {
+      char* end = nullptr;
+      const long long account_id = std::strtoll(id->second.c_str(), &end, 10);
+      if (id->second.empty() || *end != '\0' || account_id <= 0)
+        return ErrorResponse(400, "invalid_account");
+      const auto account = db_->ReadAccountSummary(account_id);
+      if (!account) return ErrorResponse(404, "account_not_found");
+      auto devices = json::array();
+      for (const auto& device : db_->ListAccountDevices(account_id))
+        devices.push_back({{"id", device.device_id}, {"name", device.device_name},
+                           {"platform", device.client_platform},
+                           {"version", device.client_version}, {"online", device.online},
+                           {"bound_at", device.bound_at}});
+      return JsonResponse(200, {{"account", summary_json(*account)}, {"devices", devices}});
+    }
+    constexpr size_t limit = 50;
+    const auto search_it = params.find("search");
+    std::string search = search_it == params.end() ? "" : search_it->second;
+    if (search.size() > 128 || search.find('\0') != std::string::npos)
+      return ErrorResponse(400, "invalid_search");
+    const auto total = db_->CountAccounts(search);
+    if (total < 0) return ErrorResponse(503, "accounts_unavailable");
+    const size_t offset = std::min(QuerySizeParam(params, "offset", 0, 1000000),
+        total == 0 ? size_t(0) : (static_cast<size_t>(total - 1) / limit) * limit);
+    auto items = json::array();
+    for (const auto& item : db_->ListAccounts(limit, offset, search))
+      items.push_back(summary_json(item));
+    return JsonResponse(200, {{"items", items}, {"total", total}, {"offset", offset},
+                              {"limit", limit}});
+  }
+  if (request.method != "POST") return ErrorResponse(405, "method_not_allowed");
+  const auto session = AdminAuth::ExtractCookie(request.cookie, kSessionCookieName);
+  if (!auth_->ValidateCsrf(session, request.csrf_token)) return ErrorResponse(403, "invalid_csrf");
+  if (request.content_type != "application/json" &&
+      request.content_type != "application/json; charset=utf-8")
+    return ErrorResponse(415, "json_required");
+  if (request.body.size() > 2048) return ErrorResponse(413, "request_too_large");
+  const auto body = json::parse(request.body, nullptr, false);
+  if (!body.is_object() || !body.contains("action") || !body["action"].is_string())
+    return ErrorResponse(400, "invalid_request");
+  const auto action = body["action"].get<std::string>();
+  auto password_field = [&](std::string& password) {
+    password = body.contains("password") && body["password"].is_string()
+        ? body["password"].get<std::string>() : std::string();
+    if (password.empty()) password = GenerateAccountPassword();
+    return account_policy::ValidPassword(password);
+  };
+
+  if (action == "create") {
+    std::string username, password;
+    if (!body.contains("username") || !body["username"].is_string() ||
+        !account_policy::NormalizeUsername(body["username"].get<std::string>(), username))
+      return ErrorResponse(400, "invalid_username");
+    if (!password_field(password)) return ErrorResponse(400, "invalid_password");
+    const auto record = DevicePassword::Hash(password);
+    int64_t account_id = 0;
+    const auto created = record ? db_->CreateAccount(username, *record, &account_id)
+                                : AccountCreateResult::Failed;
+    if (created == AccountCreateResult::Exists) return ErrorResponse(409, "account_exists");
+    if (created != AccountCreateResult::Created) return ErrorResponse(503, "accounts_unavailable");
+    LOG_INFO("Admin [{}] created account [{}]", auth_->Username(), username);
+    return JsonResponse(200, {{"ok", true}, {"account_id", account_id},
+                              {"username", username}, {"password", password}});
+  }
+
+  if (!body.contains("account_id") || !body["account_id"].is_number_integer() ||
+      body["account_id"].get<int64_t>() <= 0)
+    return ErrorResponse(400, "invalid_account");
+  const auto account_id = body["account_id"].get<int64_t>();
+  const auto account = db_->ReadAccountSummary(account_id);
+  if (!account) return ErrorResponse(404, "account_not_found");
+  json result{{"ok", true}, {"account_id", account_id}};
+  if (action == "reset_password") {
+    std::string password;
+    if (!password_field(password)) return ErrorResponse(400, "invalid_password");
+    const auto record = DevicePassword::Hash(password);
+    if (!record || !db_->SetAccountPassword(account_id, *record))
+      return ErrorResponse(503, "accounts_unavailable");
+    // 重置密码后所有令牌失效；已绑定的设备保持绑定。
+    db_->RevokeAccountSessions(account_id);
+    result["password"] = password;
+  } else if (action == "sign_out_all") {
+    if (!db_->RevokeAccountSessions(account_id) || !db_->UnbindAccountDevices(account_id))
+      return ErrorResponse(503, "accounts_unavailable");
+  } else if (action == "unbind_device") {
+    if (!body.contains("device_id") || !body["device_id"].is_string())
+      return ErrorResponse(400, "invalid_device");
+    const auto device_id = body["device_id"].get<std::string>();
+    const auto bound = db_->ReadDeviceAccount(device_id);
+    if (!bound || bound->account_id != account_id) return ErrorResponse(404, "device_not_found");
+    if (!db_->UnbindAccountDevice(device_id)) return ErrorResponse(503, "accounts_unavailable");
+    db_->RevokeDeviceAccountSessions(device_id);
+    result["device_id"] = device_id;
+  } else if (action == "delete") {
+    if (!db_->DeleteAccount(account_id)) return ErrorResponse(503, "accounts_unavailable");
+  } else {
+    return ErrorResponse(400, "invalid_action");
+  }
+  LOG_INFO("Admin [{}] account action [{}] on [{}]", auth_->Username(), action, account->username);
+  return JsonResponse(200, result);
 }
 
 AdminHttpResponse AdminController::HandleAdminPage() {

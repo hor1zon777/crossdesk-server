@@ -23,6 +23,7 @@
         <nav id="dashboard-nav" class="header-nav hidden" aria-label="Main navigation" data-i18n-aria-label="Main navigation">
           <a href="/admin/overview" data-page-link="overview" data-i18n="Overview">Overview</a>
           <a href="/admin/data" data-page-link="data" data-i18n="Data management">Data management</a>
+          <a href="/admin/accounts" data-page-link="accounts" data-i18n="Accounts">Accounts</a>
           <a href="/admin/risk" data-page-link="risk" data-i18n="Risk controls">Risk controls</a>
           <a href="/admin/announcements" data-page-link="announcements" data-i18n="Announcements">Announcements</a>
           <a href="/admin/about" data-page-link="about" data-i18n="About">About</a>
@@ -306,6 +307,30 @@
               </div>
             </section>
           </div>
+        </section>
+        <section id="accounts-page" class="hidden" data-page="accounts" aria-labelledby="accounts-title">
+          <div class="page-heading">
+            <div><h1 id="accounts-title" data-i18n="Accounts">Accounts</h1>
+              <p class="section-description" data-i18n="Devices in the same account can control each other without passwords. Reset passwords, unbind devices or remove accounts here.">Devices in the same account can control each other without passwords. Reset passwords, unbind devices or remove accounts here.</p></div>
+            <button id="accounts-refresh" type="button" data-i18n="Refresh">Refresh</button>
+          </div>
+          <section class="panel risk-add" aria-labelledby="accounts-create-title">
+            <h2 id="accounts-create-title" data-i18n="Create account">Create account</h2>
+            <form id="accounts-form" class="accounts-fields">
+              <label><span data-i18n="Username">Username</span><input id="accounts-username" maxlength="32" required autocomplete="off" placeholder="3–32 letters, digits or _ . @ -" data-i18n-placeholder="3–32 letters, digits or _ . @ -"></label>
+              <label><span data-i18n="Password (optional)">Password (optional)</span><input id="accounts-password" type="password" maxlength="128" autocomplete="new-password" placeholder="Leave empty to generate" data-i18n-placeholder="Leave empty to generate"></label>
+              <button id="accounts-create" type="submit" class="primary" data-i18n="Create account">Create account</button>
+            </form>
+            <div id="accounts-status" role="status" class="accounts-status"></div><div id="accounts-error" class="error" role="alert"></div>
+          </section>
+          <section class="panel" aria-label="Accounts" data-i18n-aria-label="Accounts">
+            <div class="risk-filters">
+              <input id="accounts-search" maxlength="128" placeholder="Search username or device ID" data-i18n-placeholder="Search username or device ID" aria-label="Search username or device ID" data-i18n-aria-label="Search username or device ID">
+              <span class="muted accounts-total"><span data-i18n="Accounts">Accounts</span>: <strong id="accounts-total">—</strong></span>
+            </div>
+            <div class="table-wrap"><table class="risk-table accounts-table"><thead><tr><th data-i18n="Username">Username</th><th data-i18n="Devices (online / total)">Devices (online / total)</th><th data-i18n="Active sessions">Active sessions</th><th data-i18n="Created">Created</th><th data-i18n="Action">Action</th></tr></thead><tbody id="accounts-rows"></tbody></table></div>
+            <div class="risk-pager"><span id="accounts-page-info" class="muted"></span><div><button id="accounts-prev" type="button" data-i18n="Previous">Previous</button><button id="accounts-next" type="button" data-i18n="Next">Next</button></div></div>
+          </section>
         </section>
         <section id="risk-page" class="hidden" data-page="risk" aria-labelledby="risk-title">
           <div class="page-heading">

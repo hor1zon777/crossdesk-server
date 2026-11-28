@@ -1,4 +1,36 @@
     const chinese = {
+      "Accounts": "账号管理",
+      "Devices in the same account can control each other without passwords. Reset passwords, unbind devices or remove accounts here.": "同一账号下的设备可免密码互相控制。可在此重置密码、解绑设备或删除账号。",
+      "Create account": "创建账号",
+      "Username": "用户名",
+      "Password (optional)": "密码（可选）",
+      "Leave empty to generate": "留空则自动生成",
+      "3–32 letters, digits or _ . @ -": "3–32 位字母、数字或 _ . @ -",
+      "Search username or device ID": "搜索用户名或设备 ID",
+      "Devices (online / total)": "设备（在线 / 全部）",
+      "Active sessions": "有效会话",
+      "Created": "创建时间",
+      "Reset password": "重置密码",
+      "Sign out everywhere": "全部下线",
+      "Delete account": "删除账号",
+      "Unbind": "解绑",
+      "Online": "在线",
+      "Offline": "离线",
+      "Unknown platform": "未知平台",
+      "No devices are bound to this account.": "该账号下没有绑定设备。",
+      "No matching accounts": "没有匹配的账号",
+      "Account updated.": "账号已更新。",
+      "New password for {username}: {password}": "{username} 的新密码：{password}（仅显示一次，请妥善转交）",
+      "New password for {username} (leave empty to generate):": "{username} 的新密码（留空自动生成）：",
+      "Sign out {username} on all clients and unbind all devices?": "让 {username} 在所有客户端下线并解绑全部设备？",
+      "Delete account {username}? Its devices will be unbound.": "删除账号 {username}？其设备将全部解绑。",
+      "Unbind device {device} from {username}?": "从 {username} 解绑设备 {device}？",
+      "Usernames must be 3–32 letters, digits or _ . @ -.": "用户名须为 3–32 位字母、数字或 _ . @ -。",
+      "Passwords must be 8–128 characters.": "密码长度须为 8–128 位。",
+      "This username is already taken.": "该用户名已被注册。",
+      "The account no longer exists. Refresh and retry.": "账号已不存在，请刷新后重试。",
+      "The device is no longer bound to this account.": "该设备已不在此账号下。",
+      "Unable to load or update accounts. Refresh and retry.": "无法加载或更新账号，请刷新后重试。",
       "Risk controls": "风控管理",
       "Restrict password attempts by source. Signature logins and existing sessions stay available.": "按来源限制密码尝试。签名登录与已有会话不受影响。",
       "Controller ID": "控制端 ID",
@@ -291,9 +323,9 @@
     const logoutButton = document.getElementById('logout');
     const dashboardNav = document.getElementById('dashboard-nav');
     const pagePath = window.location.pathname.replace(/\/$/, '');
-    const currentPage = pagePath === '/admin/risk' ? 'risk' : pagePath === '/admin/announcements' ? 'announcements' : pagePath === '/admin/data' ? 'data'
+    const currentPage = pagePath === '/admin/risk' ? 'risk' : pagePath === '/admin/accounts' ? 'accounts' : pagePath === '/admin/announcements' ? 'announcements' : pagePath === '/admin/data' ? 'data'
       : pagePath === '/admin/about' ? 'about' : 'overview';
-    const pageLabels = {risk: 'Risk controls', overview: 'Overview', data: 'Data management', about: 'About', announcements: 'Announcements'};
+    const pageLabels = {accounts: 'Accounts', risk: 'Risk controls', overview: 'Overview', data: 'Data management', about: 'About', announcements: 'Announcements'};
 
     function updateDocumentTitle() {
       const title = loginView.classList.contains('hidden') ? pageLabels[currentPage] : 'Admin Login';
@@ -348,6 +380,7 @@
       updateDocumentTitle();
       if (currentPage === 'announcements') loadAnnouncements();
       if (currentPage === 'risk') { loadRisk(); if (!listTimer) listTimer = setInterval(loadRisk, 5000); }
+      if (currentPage === 'accounts') { loadAccounts(); if (!listTimer) listTimer = setInterval(loadAccounts, 15000); }
       if (currentPage === 'overview') {
         refreshLists();
         if (!listTimer) listTimer = setInterval(refreshLists, 5000);
@@ -1631,6 +1664,151 @@
       riskSearchTimer = setTimeout(() => { riskOffset = 0; loadRisk(); }, 250);
     });
     for (const id of ['filter-scope', 'filter-kind']) riskElement(id).addEventListener('change', () => { ++riskSerial; riskOffset = 0; loadRisk(); });
+
+    // ── 账号管理 ──
+    const accountsElement = id => document.getElementById(`accounts-${id}`);
+    let accountItems = [], accountsOffset = 0, accountsTotal = 0, accountsSerial = 0;
+    let accountsBusy = false, accountsLoading = false;
+    const expandedAccounts = new Map();  // account_id -> devices
+    function accountsError(error) {
+      const messages = {invalid_username: 'Usernames must be 3–32 letters, digits or _ . @ -.',
+        invalid_password: 'Passwords must be 8–128 characters.',
+        account_exists: 'This username is already taken.',
+        account_not_found: 'The account no longer exists. Refresh and retry.',
+        device_not_found: 'The device is no longer bound to this account.'};
+      setMessage('accounts-error', messages[error.message] || 'Unable to load or update accounts. Refresh and retry.');
+    }
+    function accountsShowPassword(username, password) {
+      setMessage('accounts-status', 'New password for {username}: {password}', {username, password});
+    }
+    function renderAccounts() {
+      const rows = accountsElement('rows');
+      rows.replaceChildren();
+      for (const item of accountItems) {
+        const row = document.createElement('tr');
+        const name = document.createElement('td');
+        const toggle = document.createElement('button');
+        toggle.type = 'button'; toggle.className = 'link-button';
+        toggle.textContent = `${expandedAccounts.has(item.account_id) ? '▾' : '▸'} ${item.username}`;
+        toggle.setAttribute('aria-expanded', String(expandedAccounts.has(item.account_id)));
+        toggle.addEventListener('click', () => toggleAccount(item.account_id));
+        name.append(toggle); row.append(name);
+        const devices = document.createElement('td'); devices.textContent = `${item.online_count} / ${item.device_count}`; row.append(devices);
+        const sessions = document.createElement('td'); sessions.textContent = item.session_count; row.append(sessions);
+        const created = document.createElement('td'); created.textContent = new Date(item.created_at * 1000).toLocaleString(locale()); row.append(created);
+        const actions = document.createElement('td'); actions.className = 'accounts-actions';
+        const addAction = (label, className, handler) => {
+          const button = document.createElement('button');
+          button.type = 'button'; button.textContent = t(label); button.disabled = accountsBusy;
+          if (className) button.className = className;
+          button.addEventListener('click', handler); actions.append(button);
+        };
+        addAction('Reset password', '', () => {
+          const password = window.prompt(t('New password for {username} (leave empty to generate):', {username: item.username}), '');
+          if (password === null) return;
+          mutateAccounts({action: 'reset_password', account_id: item.account_id, password}, item.username);
+        });
+        addAction('Sign out everywhere', '', () => {
+          if (window.confirm(t('Sign out {username} on all clients and unbind all devices?', {username: item.username})))
+            mutateAccounts({action: 'sign_out_all', account_id: item.account_id});
+        });
+        addAction('Delete account', 'danger', () => {
+          if (window.confirm(t('Delete account {username}? Its devices will be unbound.', {username: item.username})))
+            mutateAccounts({action: 'delete', account_id: item.account_id});
+        });
+        row.append(actions); rows.append(row);
+        const devicesList = expandedAccounts.get(item.account_id);
+        if (devicesList) {
+          const detail = document.createElement('tr'), cell = document.createElement('td');
+          cell.colSpan = 5; cell.className = 'accounts-devices';
+          if (!devicesList.length) {
+            cell.textContent = t('No devices are bound to this account.'); cell.classList.add('muted');
+          }
+          for (const device of devicesList) {
+            const line = document.createElement('div'); line.className = 'accounts-device';
+            const label = document.createElement('span');
+            label.textContent = `${device.name || device.id} · ${device.id} · ${device.platform || t('Unknown platform')} · ${t(device.online ? 'Online' : 'Offline')}`;
+            const unbind = document.createElement('button');
+            unbind.type = 'button'; unbind.className = 'danger'; unbind.textContent = t('Unbind'); unbind.disabled = accountsBusy;
+            unbind.addEventListener('click', () => {
+              if (window.confirm(t('Unbind device {device} from {username}?', {device: device.name || device.id, username: item.username})))
+                mutateAccounts({action: 'unbind_device', account_id: item.account_id, device_id: device.id});
+            });
+            line.append(label, unbind); cell.append(line);
+          }
+          detail.append(cell); rows.append(detail);
+        }
+      }
+      if (!accountItems.length) {
+        const row = document.createElement('tr'), cell = document.createElement('td');
+        cell.colSpan = 5; cell.className = 'muted'; cell.textContent = t('No matching accounts'); row.append(cell); rows.append(row);
+      }
+      accountsElement('total').textContent = accountsTotal;
+      accountsElement('page-info').textContent = `${accountsTotal ? accountsOffset + 1 : 0}–${Math.min(accountsOffset + 50, accountsTotal)} / ${accountsTotal}`;
+      accountsElement('prev').disabled = accountsBusy || accountsOffset === 0;
+      accountsElement('next').disabled = accountsBusy || accountsOffset + 50 >= accountsTotal;
+      accountsElement('refresh').disabled = accountsBusy;
+    }
+    async function loadAccountDevices(accountId) {
+      const data = await riskRequest(`/api/admin/accounts?account_id=${accountId}`);
+      expandedAccounts.set(accountId, data.devices);
+    }
+    async function toggleAccount(accountId) {
+      if (expandedAccounts.has(accountId)) { expandedAccounts.delete(accountId); renderAccounts(); return; }
+      try { await loadAccountDevices(accountId); renderAccounts(); } catch (error) { accountsError(error); }
+    }
+    async function loadAccounts() {
+      if (currentPage !== 'accounts' || document.hidden || !loginView.classList.contains('hidden') || accountsBusy || accountsLoading) return;
+      const serial = ++accountsSerial; accountsLoading = true;
+      try {
+        const params = new URLSearchParams({offset: accountsOffset, search: accountsElement('search').value.trim()});
+        const data = await riskRequest(`/api/admin/accounts?${params}`);
+        if (serial !== accountsSerial) return;
+        accountItems = data.items; accountsTotal = data.total; accountsOffset = data.offset;
+        const visible = new Set(accountItems.map(item => item.account_id));
+        for (const id of Array.from(expandedAccounts.keys())) {
+          if (!visible.has(id)) expandedAccounts.delete(id);
+          else await loadAccountDevices(id).catch(() => expandedAccounts.delete(id));
+        }
+        renderAccounts();
+      } catch (error) { if (serial === accountsSerial) accountsError(error); }
+      finally { accountsLoading = false; }
+    }
+    async function mutateAccounts(body, username) {
+      if (accountsBusy) return;
+      accountsBusy = true; renderAccounts(); setMessage('accounts-error', ''); setMessage('accounts-status', '');
+      accountsElement('form').querySelectorAll('button,input').forEach(element => element.disabled = true);
+      try {
+        const session = await riskRequest('/api/admin/data-session');
+        const result = await riskRequest('/api/admin/accounts', {method: 'POST', headers: {'Content-Type': 'application/json', 'X-CrossDesk-CSRF': session.csrf_token}, body: JSON.stringify(body)});
+        if (body.action === 'create') {
+          accountsElement('username').value = ''; accountsElement('password').value = '';
+          accountsShowPassword(result.username, result.password);
+        } else if (body.action === 'reset_password') {
+          accountsShowPassword(username, result.password);
+        } else {
+          if (body.action === 'delete') expandedAccounts.delete(body.account_id);
+          setMessage('accounts-status', 'Account updated.');
+        }
+      } catch (error) { if (loginView.classList.contains('hidden')) accountsError(error); }
+      finally {
+        accountsBusy = false;
+        accountsElement('form').querySelectorAll('button,input').forEach(element => element.disabled = false);
+        renderAccounts(); loadAccounts();
+      }
+    }
+    accountsElement('form').addEventListener('submit', event => {
+      event.preventDefault();
+      mutateAccounts({action: 'create', username: accountsElement('username').value.trim(), password: accountsElement('password').value});
+    });
+    accountsElement('refresh').addEventListener('click', loadAccounts);
+    accountsElement('prev').addEventListener('click', () => { accountsOffset = Math.max(0, accountsOffset - 50); loadAccounts(); });
+    accountsElement('next').addEventListener('click', () => { accountsOffset += 50; loadAccounts(); });
+    let accountsSearchTimer;
+    accountsElement('search').addEventListener('input', () => {
+      clearTimeout(accountsSearchTimer);
+      accountsSearchTimer = setTimeout(() => { accountsOffset = 0; loadAccounts(); }, 250);
+    });
 
     dataElement('query-form').addEventListener('submit', queryDeviceData);
     for (const id of ['device-id', 'request-ref']) dataElement(id).addEventListener('input', () => resetDeviceData(false));

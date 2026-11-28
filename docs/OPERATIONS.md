@@ -103,20 +103,26 @@ CLI 每次启动／新建连接发送 `{"type":"login","user_id":"cli"}`。成�
 
 ### 账号与同账号免密远控
 
-账号仅在已通过设备密钥登录（见上节）的 WSS 连接上使用，绑定对象是该连接已验证的设备 ID B，而不是 `C-B` 名称或来源 IP。数据库新增 `accounts`（小写用户名、Argon2id 密码摘要）和 `account_devices`（设备 → 账号，一台设备同时只属于一个账号，每个账号最多 200 台）。设备身份被删除（过期清理、管理员清理）时，触发器同步删除其账号绑定。
+用户在任意客户端（桌面、Android、iOS、鸿蒙、CLI、Web）登录同一账号后，可以查看账号下的被控设备，并且无需输入设备 ID 和密码即可连接。数据库包含三张表：`accounts`（小写用户名、Argon2id 密码摘要）、`account_devices`（设备 → 账号，一台设备同时只属于一个账号，每个账号最多 200 台）和 `account_sessions`（会话令牌的 SHA-256 摘要，不保存明文）。设备身份被删除（过期清理、管理员清理）时，触发器会同步删除它的绑定和签发给它的令牌。
+
+**账号凭据**：登录或注册成功后，服务端签发 `account_token`（32 字节随机数，64 位小写十六进制，有效期 180 天，每个账号最多保留 200 个会话）。设备密钥是可选项：任何已登录的信令连接都可以使用账号，包括密码认证的设备，以及 Web/CLI/移动端的临时身份。只有已认证的持久设备（经设备密钥验证，或通过密码、重连令牌登录）才会作为可被控制的设备绑定到账号；移动端、Web、CLI 应发送 `"bind_device": false`。
 
 信令消息（均可带不超过 64 字节的 `request_id`，响应原样回传；失败返回 `status: "failed"` 和 `error_code`）：
 
 | 请求 | 字段 | 说明 |
 | --- | --- | --- |
-| `account_register` | `username`、`password`、可选 `device_name` | 用户名 3–32 位 `[A-Za-z0-9_.@-]`，不区分大小写；密码 8–128 字节。成功即创建账号并绑定当前设备。`CROSSDESK_ACCOUNT_REGISTRATION=0` 时返回 `REGISTRATION_DISABLED` |
-| `account_login` | `username`、`password`、可选 `device_name` | 成功后将当前设备绑定到该账号（替换旧绑定） |
-| `account_logout` | — | 解除当前设备的账号绑定 |
-| `account_devices` | 可选 `device_name` | 返回 `logged_in`、`username` 和 `devices[]`（`id`、`name`、`platform`、`version`、`online`、`self`） |
+| `account_register` | `username`、`password`、可选 `device_name`、`bind_device`（默认 true）、`client` | 用户名 3–32 位 `[A-Za-z0-9_.@-]`，不区分大小写；密码 8–128 字节。成功返回 `account_token`、`token_expires_at`、`device_bound`。`CROSSDESK_ACCOUNT_REGISTRATION=0` 时返回 `REGISTRATION_DISABLED` |
+| `account_login` | 同上 | 成功返回令牌；`bind_device` 为 true 且连接是持久设备时，将该设备绑定到账号（替换旧绑定） |
+| `account_devices` | 可选 `account_token`、`device_name` | 返回 `logged_in`、`username`、`device_bound` 和 `devices[]`（`id`、`name`、`platform`、`version`、`online`、`self`）。不带令牌时按连接设备的绑定查询；令牌无效返回 `ACCOUNT_SESSION_INVALID` |
+| `account_logout` | 可选 `account_token`、`unbind_device`（默认 true） | 撤销令牌；默认同时解除当前设备的绑定并撤销该设备的全部令牌 |
+| `account_change_password` | `old_password`、`new_password`、可选 `account_token` | 校验当前密码后修改；保留当前令牌，其他令牌全部失效，设备绑定保持不变 |
+| `account_remove_device` | `device_id`、可选 `account_token` | 从账号移除指定设备，并撤销该设备的令牌；设备不在账号下时返回 `DEVICE_NOT_FOUND` |
 
-注册与登录的密码计算进入现有凭据队列，受 `CROSSDESK_AUTH_*` 配额约束。登录失败计入密码失败限流器，来源为已验证设备，目标为 `account:<用户名>`，管理后台风险列表中操作类型显示为“Account login”；管理员的来源风险规则同样生效。账号不存在时仍执行一次等价哈希，不泄露用户名是否存在。未通过设备密钥验证的连接统一返回 `DEVICE_KEY_REQUIRED`。
+注册、登录和修改密码的哈希计算进入现有凭据队列，受 `CROSSDESK_AUTH_*` 配额约束。失败计入密码失败限流器：来源为已验证设备 ID 或来源 IP，目标为 `account:<用户名>`，管理后台风险列表中显示为“Account login”；管理员的来源风险规则同样生效。账号不存在时仍执行一次等价哈希，不泄露用户名是否存在。
 
-远控时，控制端以 `C-B` 身份发送不带密码的 `join_transmission`（`transmission_id` 为 `A` 或 `A@`）。若 B 已通过设备密钥验证、未被风险规则拦截，且 A 与 B 绑定在同一账号下，服务端直接放行，不读取 A 的密码、不占用凭据线程；否则保持原有 `PASSWORD_REQUIRED` 行为。被控端的“仅允许可信设备”等本地策略仍然生效。退出账号或设备被删除后立即失去免密能力，已建立的会话不受影响。
+**连接**：控制端把 join 的密码字段设为 `acct-v1:<令牌>`（即 `transmission_id` 为 `A@acct-v1:<令牌>`）。若令牌有效、未被风险规则拦截，且 A 绑定在令牌所属账号下，服务端直接放行，不读取 A 的密码、不占用凭据线程。可选的设备密钥方式依然有效：经密钥验证的控制端 `C-B` 发送空密码 join，且 A 与 B 绑定在同一账号下时同样放行。不满足条件时返回与旧版相同的 `PASSWORD_REQUIRED`，客户端回到密码输入流程。客户端协议无需修改 MiniRTC。被控端“仅允许可信设备”等本地策略仍然生效。退出账号、移除设备、修改或重置密码、删除账号后，相应令牌立即失效；已建立的会话不受影响。
+
+**管理后台**：`/admin/accounts` 页面（API `/api/admin/accounts`）支持按用户名或绑定设备 ID 搜索账号，查看设备数、在线数、有效会话数和设备明细，并提供以下操作（写操作需要 CSRF 令牌并记录审计日志）：创建账号（可在关闭自助注册时使用）、重置密码（留空则生成 12 位随机密码，仅显示一次；同时撤销全部令牌，保留设备绑定）、解绑设备、全部下线（撤销全部令牌并解绑全部设备）、删除账号。
 
 ### 专用重连凭据
 

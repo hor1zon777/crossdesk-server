@@ -154,6 +154,65 @@ int main() {
        ".db");
   {
     DeviceDBManager db(db_path.string());
+    {
+      // 账号管理接口：创建、列表、详情、重置密码、解绑、全部下线、删除。
+      AdminController accounts(&auth, nullptr, transmission, &db,
+                               [](const std::string&, nlohmann::json) {});
+      const auto cookie = "cd_admin_session=" + *token;
+      const auto csrf = *auth.CsrfToken(*token);
+      auto post = [&](const nlohmann::json& body) {
+        return accounts.Handle({"POST", "/api/admin/accounts", body.dump(), cookie, csrf,
+                                "application/json"});
+      };
+      auto get = [&](const std::string& query) {
+        return accounts.Handle({"GET", "/api/admin/accounts" + query, "", cookie});
+      };
+      expect(AdminController::IsAdminRoute("/admin/accounts"), "/admin/accounts is a page route");
+      auto no_csrf = accounts.Handle({"POST", "/api/admin/accounts",
+                                      R"({"action":"create","username":"x"})", cookie, "",
+                                      "application/json"});
+      expect(no_csrf.status == 403, "account mutations require CSRF");
+      auto created = post({{"action", "create"}, {"username", "Team.Lead"}});
+      auto created_body = nlohmann::json::parse(created.body);
+      expect(created.status == 200 && created_body["username"] == "team.lead" &&
+                 created_body["password"].get<std::string>().size() == 12,
+             "admin creates an account with a generated password");
+      expect(post({{"action", "create"}, {"username", "team.lead"}}).status == 409,
+             "duplicate account names are rejected");
+      expect(post({{"action", "create"}, {"username", "x"}}).status == 400,
+             "invalid account names are rejected");
+      const auto account_id = created_body["account_id"].get<int64_t>();
+      const auto device = db.AddDevice("", "");
+      db.BindAccountDevice(account_id, device.device_id, "Office");
+      const auto session = db.IssueAccountSession(account_id, "", "web");
+      auto list = nlohmann::json::parse(get("?search=team").body);
+      expect(list["total"] == 1 && list["items"][0]["device_count"] == 1 &&
+                 list["items"][0]["session_count"] == 1,
+             "account list reports devices and sessions");
+      expect(nlohmann::json::parse(get("?search=" + device.device_id).body)["total"] == 1,
+             "accounts can be found by a bound device ID");
+      auto detail = nlohmann::json::parse(get("?account_id=" + std::to_string(account_id)).body);
+      expect(detail["devices"].size() == 1 && detail["devices"][0]["name"] == "Office",
+             "account details list bound devices");
+      auto reset = post({{"action", "reset_password"}, {"account_id", account_id},
+                         {"password", "replacement-1"}});
+      expect(reset.status == 200 && session && !db.VerifyAccountSession(session->token) &&
+                 db.ReadDeviceAccount(device.device_id).has_value(),
+             "password reset revokes sessions but keeps devices");
+      expect(post({{"action", "unbind_device"}, {"account_id", account_id},
+                   {"device_id", device.device_id}}).status == 200 &&
+                 !db.ReadDeviceAccount(device.device_id).has_value(),
+             "admin unbinds an account device");
+      db.BindAccountDevice(account_id, device.device_id, "Office");
+      expect(post({{"action", "sign_out_all"}, {"account_id", account_id}}).status == 200 &&
+                 !db.ReadDeviceAccount(device.device_id).has_value(),
+             "sign out everywhere unbinds all devices");
+      expect(post({{"action", "delete"}, {"account_id", account_id}}).status == 200 &&
+                 !db.ReadAccount("team.lead").has_value(),
+             "admin deletes an account");
+      expect(post({{"action", "delete"}, {"account_id", account_id}}).status == 404,
+             "deleting a missing account reports not found");
+    }
     for (DeviceDBManager* session_db : {static_cast<DeviceDBManager*>(nullptr),
                                        &db}) {
       auto session_transmission = std::make_shared<TransmissionManager>(false);

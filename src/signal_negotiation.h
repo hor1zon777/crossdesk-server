@@ -76,7 +76,8 @@ class SignalNegotiation {
                        const CredentialDispatch& dispatch = {});
   bool turn_credentials(websocketpp::connection_hdl hdl, const json& j);
   bool client_info(websocketpp::connection_hdl hdl, const json& j);
-  // account_register / account_login / account_logout / account_devices。
+  // account_register / account_login / account_logout / account_devices /
+  // account_change_password / account_remove_device。
   bool account_request(websocketpp::connection_hdl hdl, const json& j,
                        const std::string& source_address = "",
                        const CredentialDispatch& dispatch = {});
@@ -165,6 +166,16 @@ class SignalNegotiation {
                        const std::string& delivery_id);
   SessionRecovery* recovery_ = nullptr;
   bool account_registration_ = true;
+  // 连接对应的可绑定设备 ID（密钥验证或密码认证的持久设备），否则为空。
+  std::string AccountDeviceId(websocketpp::connection_hdl hdl) const;
+  // 优先使用请求中的 account_token，其次使用连接设备的账号绑定。
+  std::optional<DeviceAccount> ResolveAccount(websocketpp::connection_hdl hdl,
+                                              const json& request, bool* invalid_token);
+  // 空密码（设备密钥方式）或 acct-v1:<令牌> 的连接请求是否由账号授权。
+  bool AccountAuthorizesJoin(websocketpp::connection_hdl hdl, const std::string& user_id,
+                             const std::string& transmission_id,
+                             const std::string& password,
+                             const std::string& source_address);
 };
 
 #endif

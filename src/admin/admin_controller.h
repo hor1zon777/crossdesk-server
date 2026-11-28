@@ -68,6 +68,7 @@ class AdminController {
   AdminHttpResponse HandleDisconnect(const AdminHttpRequest& request);
   AdminHttpResponse HandleDeviceData(const AdminHttpRequest& request);
   AdminHttpResponse HandleRiskControl(const AdminHttpRequest& request);
+  AdminHttpResponse HandleAccounts(const AdminHttpRequest& request);
 
   bool IsAuthorized(const AdminHttpRequest& request);
   nlohmann::json BuildStats() const;
