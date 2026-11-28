@@ -181,7 +181,7 @@ bool SignalNegotiation::account_request(websocketpp::connection_hdl hdl,
     if (!record) return fail("SERVER_ERROR");
     RunCredentialWork(hdl, source_address, reply,
         [this, hdl, identity, source_address, controller, old_password, new_password,
-         record, source_key, pair_key, token, reply]() -> std::function<void()> {
+         record, source_key, pair_key, token, reply]() mutable -> std::function<void()> {
           const auto result = device_auth_limiter_->Verify(source_key, pair_key, [&] {
                 return DevicePassword::Verify(record->password, old_password).has_value();
               }, DeviceAuthLimiter::Operation::AccountLogin);
@@ -261,7 +261,7 @@ bool SignalNegotiation::account_request(websocketpp::connection_hdl hdl,
   if (registration) {
     // 注册只做一次 Argon2id 哈希，仍受每个来源的凭据计算配额约束。
     RunCredentialWork(hdl, source_address, reply,
-        [this, hdl, identity, username, password, reply, complete]() -> std::function<void()> {
+        [this, hdl, identity, username, password, reply, complete]() mutable -> std::function<void()> {
           const auto record = DevicePassword::Hash(password);
           return [this, hdl, identity, username, record, reply, complete]() mutable {
             if (hdl.expired() || transmission_manager_->GetUserId(hdl) != identity) return;
@@ -288,7 +288,7 @@ bool SignalNegotiation::account_request(websocketpp::connection_hdl hdl,
   const auto record = device_db_manager_->ReadAccount(username);
   RunCredentialWork(hdl, source_address, reply,
       [this, hdl, identity, source_address, controller, password, record, source_key,
-       pair_key, reply, complete]() -> std::function<void()> {
+       pair_key, reply, complete]() mutable -> std::function<void()> {
         // 账号不存在时也执行一次等价的 Argon2id 计算，避免泄露用户名是否存在。
         std::optional<DevicePasswordRecord> stored;
         if (record) stored = record->password;
