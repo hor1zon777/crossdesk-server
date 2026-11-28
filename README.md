@@ -31,7 +31,7 @@
 一键安装并注册为开机自启、自动保活的 systemd 服务（`--with-coturn` 同时安装 TURN 中继）：
 
 ```sh
-curl -fsSL https://github.com/kunkundi/crossdesk-server/releases/latest/download/install.sh \
+curl -fsSL https://github.com/hor1zon777/crossdesk-server/releases/latest/download/install.sh \
   | sudo bash -s -- --external-ip <公网IP> --with-coturn
 ```
 
@@ -39,7 +39,7 @@ curl -fsSL https://github.com/kunkundi/crossdesk-server/releases/latest/download
 
 也可以手动安装：
 
-从 [Release](https://github.com/kunkundi/crossdesk-server/releases) 下载对应架构的 `crossdesk_server-linux-amd64` / `crossdesk_server-linux-arm64`，它是自包含的单个可执行文件（管理后台已内嵌，证书与数据库首次启动自动生成）：
+从 [Release](https://github.com/hor1zon777/crossdesk-server/releases) 下载对应架构的 `crossdesk_server-linux-amd64` / `crossdesk_server-linux-arm64`，它是自包含的单个可执行文件（管理后台已内嵌，证书与数据库首次启动自动生成）：
 
 ```sh
 sudo install -m 755 crossdesk_server-linux-amd64 /usr/local/bin/crossdesk_server

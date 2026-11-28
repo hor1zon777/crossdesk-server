@@ -4,7 +4,7 @@
 # 下载单文件二进制、生成配置并注册为 systemd 服务（崩溃 / 重启后自动拉起）。
 # 重复执行即为升级：保留已有配置与数据，只替换二进制并重启服务。
 #
-#   curl -fsSL https://github.com/kunkundi/crossdesk-server/releases/latest/download/install.sh \
+#   curl -fsSL https://github.com/hor1zon777/crossdesk-server/releases/latest/download/install.sh \
 #     | sudo bash -s -- --external-ip 203.0.113.10 --with-coturn
 #
 # 运行 `bash install.sh --help` 查看全部参数。

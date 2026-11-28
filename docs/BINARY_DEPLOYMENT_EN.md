@@ -13,7 +13,7 @@ This tutorial starts from a fresh Linux server. It deploys CrossDesk Server from
 [`scripts/install.sh`](../scripts/install.sh) automates steps 1–6 of this tutorial. It downloads and verifies the binary, creates the service user, generates the configuration, and registers a systemd service (starts on boot, restarts 3 seconds after any exit, no restart limit). It can also install Coturn and open the host firewall.
 
 ```bash
-curl -fsSL https://github.com/kunkundi/crossdesk-server/releases/latest/download/install.sh \
+curl -fsSL https://github.com/hor1zon777/crossdesk-server/releases/latest/download/install.sh \
   | sudo bash -s -- --external-ip 203.0.113.10 --with-coturn --open-firewall
 ```
 
@@ -39,7 +39,7 @@ Replace `203.0.113.10` with the server's public IP. Without `--external-ip`, the
 - **Restricted networks (e.g. mainland China)**: the script tries GitHub first. If GitHub is unreachable or a download stalls (below 1 KB/s for 20 seconds), it falls back to the built-in mirrors `ghfast.top`, `gh-proxy.com`, and `gh-proxy.org`. The binary and `SHA256SUMS` are fetched from different sources where possible, so a single tampering mirror is detected. If the script itself cannot be downloaded, fetch it through a mirror:
 
   ```bash
-  curl -fsSL https://ghfast.top/https://github.com/kunkundi/crossdesk-server/releases/latest/download/install.sh \
+  curl -fsSL https://ghfast.top/https://github.com/hor1zon777/crossdesk-server/releases/latest/download/install.sh \
     | sudo bash -s -- --external-ip 203.0.113.10 --with-coturn
   ```
 
@@ -76,7 +76,7 @@ Note two addresses for later:
 
 ## 1. Download and install the binary
 
-Download the file for your architecture from [GitHub Releases](https://github.com/kunkundi/crossdesk-server/releases). The commands below pick the latest release based on `uname -m`:
+Download the file for your architecture from [GitHub Releases](https://github.com/hor1zon777/crossdesk-server/releases). The commands below pick the latest release based on `uname -m`:
 
 ```bash
 case "$(uname -m)" in
@@ -85,7 +85,7 @@ case "$(uname -m)" in
   *) echo "Unsupported architecture: $(uname -m)"; exit 1 ;;
 esac
 curl -fLo crossdesk_server \
-  "https://github.com/kunkundi/crossdesk-server/releases/latest/download/crossdesk_server-linux-${ARCH}"
+  "https://github.com/hor1zon777/crossdesk-server/releases/latest/download/crossdesk_server-linux-${ARCH}"
 sudo install -m 755 crossdesk_server /usr/local/bin/crossdesk_server
 crossdesk_server --version
 ```
@@ -341,7 +341,7 @@ Back up first. A new version may upgrade password digests in the database, which
 
 ```bash
 curl -fLo crossdesk_server.new \
-  "https://github.com/kunkundi/crossdesk-server/releases/download/<new-tag>/crossdesk_server-linux-${ARCH}"
+  "https://github.com/hor1zon777/crossdesk-server/releases/download/<new-tag>/crossdesk_server-linux-${ARCH}"
 chmod +x crossdesk_server.new && ./crossdesk_server.new --version
 sudo install -m 755 crossdesk_server.new /usr/local/bin/crossdesk_server
 sudo systemctl restart crossdesk-server

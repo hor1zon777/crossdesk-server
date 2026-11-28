@@ -14,10 +14,11 @@
 
 ### 1. 下载并生成配置
 
-从 [GitHub Release](https://github.com/kunkundi/crossdesk-server/releases) 下载对应架构的二进制（`crossdesk_server-linux-amd64` 或 `crossdesk_server-linux-arm64`）：
+从 [GitHub Release](https://github.com/hor1zon777/crossdesk-server/releases) 下载对应架构的二进制（`crossdesk_server-linux-amd64` 或 `crossdesk_server-linux-arm64`）：
 
 ```bash
-curl -fLo crossdesk_server   https://github.com/kunkundi/crossdesk-server/releases/latest/download/crossdesk_server-linux-amd64
+curl -fLo crossdesk_server \
+  https://github.com/hor1zon777/crossdesk-server/releases/latest/download/crossdesk_server-linux-amd64
 sudo install -m 755 crossdesk_server /usr/local/bin/crossdesk_server
 
 sudo mkdir -p /etc/crossdesk

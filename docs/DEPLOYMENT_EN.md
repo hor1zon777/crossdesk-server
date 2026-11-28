@@ -14,11 +14,11 @@
 
 ### 1. Download and generate a configuration
 
-Download the binary for your architecture (`crossdesk_server-linux-amd64` or `crossdesk_server-linux-arm64`) from [GitHub Releases](https://github.com/kunkundi/crossdesk-server/releases):
+Download the binary for your architecture (`crossdesk_server-linux-amd64` or `crossdesk_server-linux-arm64`) from [GitHub Releases](https://github.com/hor1zon777/crossdesk-server/releases):
 
 ```bash
 curl -fLo crossdesk_server \
-  https://github.com/kunkundi/crossdesk-server/releases/latest/download/crossdesk_server-linux-amd64
+  https://github.com/hor1zon777/crossdesk-server/releases/latest/download/crossdesk_server-linux-amd64
 sudo install -m 755 crossdesk_server /usr/local/bin/crossdesk_server
 
 sudo mkdir -p /etc/crossdesk

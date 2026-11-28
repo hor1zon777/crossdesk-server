@@ -13,7 +13,7 @@
 脚本 [`scripts/install.sh`](../scripts/install.sh) 会自动完成本教程第 1–6 步：下载并校验二进制、创建运行用户、生成配置、注册 systemd 服务（开机自启，异常退出 3 秒后自动重启、不限次数），并可选安装 Coturn 和放通本机防火墙。
 
 ```bash
-curl -fsSL https://github.com/kunkundi/crossdesk-server/releases/latest/download/install.sh \
+curl -fsSL https://github.com/hor1zon777/crossdesk-server/releases/latest/download/install.sh \
   | sudo bash -s -- --external-ip 203.0.113.10 --with-coturn --open-firewall
 ```
 
@@ -39,7 +39,7 @@ curl -fsSL https://github.com/kunkundi/crossdesk-server/releases/latest/download
 - **国内网络**：脚本先直连 GitHub，连接失败或下载中断（低于 1 KB/s 持续 20 秒）时，依次改用内置镜像 `ghfast.top`、`gh-proxy.com`、`gh-proxy.org`。二进制与 `SHA256SUMS` 会尽量从不同来源获取以交叉校验，单个镜像篡改文件时会被发现。如果连脚本本身都下载不了，可以通过镜像获取：
 
   ```bash
-  curl -fsSL https://ghfast.top/https://github.com/kunkundi/crossdesk-server/releases/latest/download/install.sh \
+  curl -fsSL https://ghfast.top/https://github.com/hor1zon777/crossdesk-server/releases/latest/download/install.sh \
     | sudo bash -s -- --external-ip 203.0.113.10 --with-coturn
   ```
 
@@ -76,7 +76,7 @@ ldd --version | head -n 1
 
 ## 1. 下载并安装二进制
 
-从 [GitHub Release](https://github.com/kunkundi/crossdesk-server/releases) 下载与架构对应的文件。下面的命令会根据 `uname -m` 自动选择最新版本：
+从 [GitHub Release](https://github.com/hor1zon777/crossdesk-server/releases) 下载与架构对应的文件。下面的命令会根据 `uname -m` 自动选择最新版本：
 
 ```bash
 case "$(uname -m)" in
@@ -85,7 +85,7 @@ case "$(uname -m)" in
   *) echo "不支持的架构: $(uname -m)"; exit 1 ;;
 esac
 curl -fLo crossdesk_server \
-  "https://github.com/kunkundi/crossdesk-server/releases/latest/download/crossdesk_server-linux-${ARCH}"
+  "https://github.com/hor1zon777/crossdesk-server/releases/latest/download/crossdesk_server-linux-${ARCH}"
 sudo install -m 755 crossdesk_server /usr/local/bin/crossdesk_server
 crossdesk_server --version
 ```
@@ -341,7 +341,7 @@ sudo systemctl start crossdesk-server
 
 ```bash
 curl -fLo crossdesk_server.new \
-  "https://github.com/kunkundi/crossdesk-server/releases/download/<新版本tag>/crossdesk_server-linux-${ARCH}"
+  "https://github.com/hor1zon777/crossdesk-server/releases/download/<新版本tag>/crossdesk_server-linux-${ARCH}"
 chmod +x crossdesk_server.new && ./crossdesk_server.new --version
 sudo install -m 755 crossdesk_server.new /usr/local/bin/crossdesk_server
 sudo systemctl restart crossdesk-server

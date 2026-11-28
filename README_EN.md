@@ -31,7 +31,7 @@ Clients try P2P connections and use TURN when needed. The current [Compose deplo
 One-click install as a systemd service that starts on boot and restarts automatically (`--with-coturn` also installs the TURN relay):
 
 ```sh
-curl -fsSL https://github.com/kunkundi/crossdesk-server/releases/latest/download/install.sh \
+curl -fsSL https://github.com/hor1zon777/crossdesk-server/releases/latest/download/install.sh \
   | sudo bash -s -- --external-ip <public-ip> --with-coturn
 ```
 
@@ -39,7 +39,7 @@ The script falls back to GitHub mirrors when GitHub is unreachable. If the scrip
 
 Or install manually:
 
-Download `crossdesk_server-linux-amd64` / `crossdesk_server-linux-arm64` from a [Release](https://github.com/kunkundi/crossdesk-server/releases). It is a self-contained executable: the admin dashboard is embedded, and certificates and the database are created on first start:
+Download `crossdesk_server-linux-amd64` / `crossdesk_server-linux-arm64` from a [Release](https://github.com/hor1zon777/crossdesk-server/releases). It is a self-contained executable: the admin dashboard is embedded, and certificates and the database are created on first start:
 
 ```sh
 sudo install -m 755 crossdesk_server-linux-amd64 /usr/local/bin/crossdesk_server
