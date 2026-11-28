@@ -128,7 +128,7 @@ jobs:
           cache-to: type=gha,scope=crossdesk-server-amd64,mode=max
 
   docker-test:
-    if: ${{ !startsWith(github.ref, 'refs/tags/') && github.ref_name == github.event.repository.default_branch }}
+    if: ${{ !startsWith(github.ref, 'refs/tags/') && github.ref_name == github.event.repository.default_branch && github.repository == 'kunkundi/crossdesk-server' }}
     needs: [validate-deployment, build]
     runs-on: ${{ matrix.runner }}
     strategy:
@@ -180,7 +180,7 @@ jobs:
           cache-to: type=registry,ref=${{ secrets.DOCKERHUB_USERNAME }}/crossdesk-server:buildcache-test-${{ matrix.arch }},mode=max
 
   docker-test-manifest:
-    if: ${{ !startsWith(github.ref, 'refs/tags/') && github.ref_name == github.event.repository.default_branch }}
+    if: ${{ !startsWith(github.ref, 'refs/tags/') && github.ref_name == github.event.repository.default_branch && github.repository == 'kunkundi/crossdesk-server' }}
     needs: docker-test
     runs-on: ubuntu-22.04
 
@@ -205,7 +205,8 @@ jobs:
             ${IMAGE_NAME}:test-arm64
 
   docker-release:
-    if: startsWith(github.ref, 'refs/tags/')
+    # 镜像推送需要上游仓库的 Docker Hub 密钥；fork 只发布 GitHub Release。
+    if: startsWith(github.ref, 'refs/tags/') && github.repository == 'kunkundi/crossdesk-server'
     needs: [validate-deployment, build]
     runs-on: ${{ matrix.runner }}
     strategy:
@@ -259,7 +260,7 @@ jobs:
           cache-to: type=registry,ref=${{ secrets.DOCKERHUB_USERNAME }}/crossdesk-server:buildcache-${{ matrix.arch }},mode=max
 
   docker-manifest:
-    if: startsWith(github.ref, 'refs/tags/')
+    if: startsWith(github.ref, 'refs/tags/') && github.repository == 'kunkundi/crossdesk-server'
     needs: docker-release
     runs-on: ubuntu-22.04
 
@@ -289,7 +290,8 @@ jobs:
             ${IMAGE_NAME}:latest-arm64
 
   release:
-    if: startsWith(github.ref, 'refs/tags/')
+    # fork 上 docker-manifest 被跳过，仍需发布二进制。
+    if: ${{ !cancelled() && !failure() && startsWith(github.ref, 'refs/tags/') }}
     needs: [build, docker-manifest]
     runs-on: ubuntu-22.04
 
@@ -310,6 +312,11 @@ jobs:
           CROSSDESK_IMAGE_REPOSITORY: ${{ secrets.DOCKERHUB_USERNAME }}/crossdesk-server
         run: |
           cp compose.yaml dist/compose.yaml
+          if [ "${CROSSDESK_IMAGE_REPOSITORY}" = "/crossdesk-server" ]; then
+            # fork 未推送镜像：保留默认镜像配置，部署时请用发布的二进制自行构建镜像。
+            cp .env.example dist/env.example
+            exit 0
+          fi
           sed \
             "s|^CROSSDESK_IMAGE=.*|CROSSDESK_IMAGE=${CROSSDESK_IMAGE_REPOSITORY}:${GITHUB_REF_NAME}|" \
             .env.example > dist/env.example
