@@ -27,7 +27,7 @@ sudo docker compose pull
 sudo docker compose up -d --no-build
 ```
 
-**TLS default change:** built-in TLS is now off by default (`CROSSDESK_TLS=0`, plain WS / HTTP behind your own HTTPS reverse proxy). Installs made with `install.sh` keep TLS automatically. Docker Compose users must add `CROSSDESK_TLS=1` to `.env` before upgrading to keep serving WSS / HTTPS directly; an old `.env` without it switches to plain mode. The Coturn container also no longer mounts certificates and runs with `--no-tls --no-dtls`.
+**TLS default change:** built-in TLS is now off by default (`CROSSDESK_TLS=0`, plain WS / HTTP behind your own HTTPS reverse proxy). Upgrading with `install.sh` writes `CROSSDESK_TLS=0` unless you pass `--tls`. Docker Compose users must add `CROSSDESK_TLS=1` to `.env` before upgrading to keep serving WSS / HTTPS directly; an old `.env` without it switches to plain mode. The Coturn container also no longer mounts certificates and runs with `--no-tls --no-dtls`.
 
 `docker compose restart` does not apply changed environment variables or images. Signaling logs append to `${CROSSDESK_LOG_DIR}/crossdesk-server_YYYY-MM-DD.log`; Coturn uses `coturn/turn_YYYY-MM-DD.log` in that directory. Filenames follow the process local date (UTC in the default containers); select an existing date file when viewing logs. The new Compose configuration disables Docker log copies so size-only rotation cannot bypass retention. `docker compose logs` no longer serves these logs. To diagnose startup failures, stop the original signaling container to avoid a port conflict, then use `sudo docker compose run --rm --service-ports crossdesk-server` to see attached startup output.
 
@@ -203,4 +203,4 @@ For migration, restore the matching files on the destination host, check mount p
 | Clients stopped connecting after an upgrade | TLS is off by default now; add `CROSSDESK_TLS=1` to keep WSS / HTTPS on the server port, or put an HTTPS reverse proxy in front |
 | Server connected, remote device offline | Both clients use the same service, the host is running, and its current ID was copied |
 | P2P and relay both fail | Client relay setting/version, matching TURN shared secrets, and relay/media firewall ports |
-| Dashboard disabled / login fails | Both admin variables reached the container, the container was recreated, and the browser uses HTTPS (the session cookie is `Secure`: open `https://<proxy domain>/admin`, not plain `http://ip:port/admin`) |
+| Dashboard disabled / login fails | Both admin variables reached the container, the container was recreated, and, behind an HTTPS proxy, that it sends `X-Forwarded-Proto` |

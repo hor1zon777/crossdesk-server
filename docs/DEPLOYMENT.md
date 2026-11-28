@@ -172,7 +172,7 @@ sudo docker compose ps
 
 `crossdesk_server` 首次启动会创建数据库（`CROSSDESK_TLS=1` 时同时生成证书）。Coturn 容器不再挂载证书，以 `--no-tls --no-dtls` 运行，与二进制部署一致；客户端只使用 UDP / TCP 的 `turn:`，从未接受过 `turns:`。Compose 的健康检查只确认密钥存在（开启 TLS 时另需证书文件存在），还需通过下文的状态接口及实际客户端连接验证服务。
 
-> **升级提示：** 旧版始终启用内置 TLS，新版默认关闭。用旧 `.env` 升级 Compose 部署前，必须先在 `.env` 中添加 `CROSSDESK_TLS=1`，否则服务会切换为明文 WS / HTTP，原有客户端将无法连接；确认要迁移到反向代理后再改为 `0`。一键安装脚本升级时会在配置缺少 `CROSSDESK_TLS` 时自动写入 `CROSSDESK_TLS=1`，无需手动处理。
+> **升级提示：** 旧版始终启用内置 TLS，新版默认关闭。用旧 `.env` 升级 Compose 部署前，必须先在 `.env` 中添加 `CROSSDESK_TLS=1`，否则服务会切换为明文 WS / HTTP，原有客户端将无法连接；确认要迁移到反向代理后再改为 `0`。一键安装脚本升级时，配置缺少 `CROSSDESK_TLS` 会写入 `CROSSDESK_TLS=0` 并提示，需保持内置 TLS 请加 `--tls`。
 
 本文连接示例均使用 Compose 默认端口 **9099**；如果修改了端口，后续 URL 和客户端配置也要一起修改。直接运行二进制且不传端口参数时，程序默认使用 **9090**。
 
@@ -225,6 +225,7 @@ server {
         proxy_set_header Host            $host;
         proxy_set_header X-Real-IP       $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
 
         # 空闲的 WebSocket 连接不要被代理过早断开
         proxy_read_timeout 3600s;
@@ -253,13 +254,13 @@ Caddy 自动申请证书、转发 WebSocket 并附加 `X-Forwarded-For`，默认
 
 ### 端口与防火墙
 
-信令端口只需要让反向代理访问：防火墙与云安全组放通代理的 `443/TCP`，**不要把明文信令端口（默认 `9099`）暴露到公网**。管理后台的登录 Cookie 带 `Secure` 标志，必须经 HTTPS 访问 `https://<反代域名>/admin`，直接用 `http://IP:端口/admin` 登录无法保持会话。
+信令端口只需要让反向代理访问：防火墙与云安全组放通代理的 `443/TCP`，**不要把明文信令端口（默认 `9099`）暴露到公网**。管理后台建议经 `https://<反代域名>/admin` 访问。登录 Cookie 只在 HTTPS（`CROSSDESK_TLS=1`，或受信反向代理传入 `X-Forwarded-Proto: https`）下带 `Secure` 标志；明文 `http://IP:端口/admin` 也能登录，但密码与会话会以明文传输，仅建议在内网或调试时使用。
 
 ### 升级与回退
 
 旧版始终启用内置 TLS，新版默认关闭：
 
-- 一键安装脚本升级时，若配置中没有 `CROSSDESK_TLS`，会写入 `CROSSDESK_TLS=1` 保持原行为，客户端无需任何改动。
+- 一键安装脚本升级时，若配置中没有 `CROSSDESK_TLS`，会写入 `CROSSDESK_TLS=0`（明文，需配合反向代理）；要保持原行为请加 `--tls`。
 - Docker Compose 用户需自行在 `.env` 中添加 `CROSSDESK_TLS=1`，否则服务会切换为明文模式。
 - 想改用反向代理时，部署好代理并让客户端指向代理域名后，再把 `CROSSDESK_TLS` 改为 `0` 并重启。
 

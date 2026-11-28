@@ -24,7 +24,10 @@ struct AdminHttpRequest {
   std::string cookie;
   std::string csrf_token;
   std::string content_type;
-  std::string source_address;  // Trusted TCP peer IP, without its source port.
+  std::string source_address;  // Client IP (TCP peer or trusted-proxy forwarded).
+  // 浏览器侧是否为 HTTPS：内置 TLS，或受信代理声明 X-Forwarded-Proto: https。
+  // 决定会话 Cookie 是否带 Secure；明文 HTTP 下带 Secure 会导致浏览器拒收。
+  bool secure_transport = true;
 };
 
 struct AdminHttpResponse {

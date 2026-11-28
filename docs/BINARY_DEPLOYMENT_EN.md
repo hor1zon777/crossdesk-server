@@ -36,7 +36,7 @@ Replace `203.0.113.10` with the server's public IP. Without `--external-ip`, the
 | `-y, --yes` | Non-interactive mode |
 | `--uninstall` / `--purge` | Remove the service; `--purge` also deletes configuration, data, and the service user |
 
-- **Upgrades**: rerun the same command. Existing configuration and data are kept; the old binary is saved as `crossdesk_server.bak`. Back up data first as in [step 9](#maintenance). If the existing configuration has no `CROSSDESK_TLS` line (an install from before this option existed), the script writes `CROSSDESK_TLS=1` so the old WSS / HTTPS behaviour and client certificates keep working; pass `--no-tls` to move to a reverse proxy instead.
+- **Upgrades**: rerun the same command. Existing configuration and data are kept; the old binary is saved as `crossdesk_server.bak`. Back up data first as in [step 9](#maintenance). Built-in TLS is now off by default: if the existing configuration has no `CROSSDESK_TLS` line (an install from before this option existed), the script writes `CROSSDESK_TLS=0` and prints a warning, so set up the reverse proxy first; pass `--tls` to keep the old WSS / HTTPS behaviour and client certificates.
 - **Verification**: releases include `SHA256SUMS`; the script verifies the download and aborts on mismatch.
 - **Restricted networks (e.g. mainland China)**: the script tries GitHub first. If GitHub is unreachable or a download stalls (below 1 KB/s for 20 seconds), it falls back to the built-in mirrors `ghfast.top`, `gh-proxy.com`, and `gh-proxy.org`. The binary and `SHA256SUMS` are fetched from different sources where possible, so a single tampering mirror is detected. If the script itself cannot be downloaded, fetch it through a mirror:
 
@@ -326,6 +326,7 @@ server {
         proxy_set_header Connection $connection_upgrade;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
         # Keep idle WebSocket connections open
         proxy_read_timeout 3600s;
         proxy_send_timeout 3600s;
@@ -343,7 +344,7 @@ crossdesk.example.com {
 
 - **Trusted proxies**: for a proxy on the same host (connecting from `127.0.0.1` / `::1`) the default `CROSSDESK_TRUSTED_PROXIES` already works, and the real client IP is read from `X-Forwarded-For` / `X-Real-IP` for rate limiting, risk control, and logs. If the proxy is on another host or in Docker, add its address or CIDR (for example `172.16.0.0/12`); see [trusted proxies](DEPLOYMENT_EN.md#trusted-proxies). Trusted-proxy connections are exempt from the per-source handshake limit; global limits still apply.
 - **Keep the plain port private**: only `443` should be reachable from the internet. If the proxy runs on the same host, the signaling port can stay closed to everything else.
-- **Admin dashboard**: the session cookie has the `Secure` flag, so use `https://<proxy domain>/admin`. Logging in at plain `http://ip:port/admin` does not persist.
+- **Admin dashboard**: use `https://<proxy domain>/admin`. The session cookie gets the `Secure` flag only over HTTPS (`CROSSDESK_TLS=1`, or a trusted reverse proxy sending `X-Forwarded-Proto: https`); plain `http://ip:port/admin` also works, but the password and session travel unencrypted, so use it only on a private network or for debugging.
 
 <a id="verify"></a>
 
@@ -403,7 +404,7 @@ The database uses WAL mode; stopping the service first gives a consistent snapsh
 
 ### Upgrades
 
-Back up first. If you manage the configuration yourself and relied on the built-in WSS / HTTPS, add `CROSSDESK_TLS=1` before upgrading to a version where TLS is off by default (`install.sh` does this automatically for existing installs). A new version may upgrade password digests in the database, which older versions cannot read, so **rolling back requires restoring the pre-upgrade data directory as well**.
+Back up first. If you manage the configuration yourself and relied on the built-in WSS / HTTPS, add `CROSSDESK_TLS=1` before upgrading to a version where TLS is off by default (with `install.sh`, pass `--tls`). A new version may upgrade password digests in the database, which older versions cannot read, so **rolling back requires restoring the pre-upgrade data directory as well**.
 
 ```bash
 curl -fLo crossdesk_server.new \

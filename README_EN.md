@@ -83,7 +83,7 @@ sudo docker compose ps
 
 The first start creates the database (and, with `CROSSDESK_TLS=1`, certificates). Then configure your [reverse proxy](docs/DEPLOYMENT_EN.md#reverse-proxy) and complete **client setup** below. Compose's health check only checks the signaling port (plus certificate files when `CROSSDESK_TLS=1`); verify the proxied HTTPS endpoint and an actual remote session too. The Compose port defaults to `9099`; the standalone binary defaults to `9090`.
 
-> **Upgrading:** TLS is now off by default. Installs made with `install.sh` keep `CROSSDESK_TLS=1` automatically. Docker Compose users must add `CROSSDESK_TLS=1` to `.env` to keep the old WSS / HTTPS behaviour; otherwise the server switches to plain WS / HTTP.
+> **Upgrading:** TLS is now off by default. A configuration without `CROSSDESK_TLS` is treated as off: upgrading with `install.sh` writes `CROSSDESK_TLS=0` and prints a warning (pass `--tls` to keep built-in TLS), and Docker Compose users must add `CROSSDESK_TLS=1` to `.env` to keep the old WSS / HTTPS behaviour. Set up the reverse proxy first, or existing clients will lose the connection.
 
 [Full deployment guide](docs/DEPLOYMENT_EN.md) · [Custom ICE / TURN endpoints](docs/DEPLOYMENT_EN.md#ice)
 
@@ -103,7 +103,7 @@ In the desktop client, open **Settings → General → Self-Hosted Config**, ent
 
 ## Admin dashboard
 
-Set **both** `ADMIN_USERNAME` and `ADMIN_PASSWORD` in `.env`, recreate the container with `sudo docker compose up -d --no-build`, then open `https://your-proxy-domain/admin` (or `https://your-server:9099/admin` with `CROSSDESK_TLS=1`). The login cookie carries the `Secure` flag, so the dashboard must be opened over HTTPS; a plain `http://ip:port/admin` login will not persist.
+Set **both** `ADMIN_USERNAME` and `ADMIN_PASSWORD` in `.env`, recreate the container with `sudo docker compose up -d --no-build`, then open `https://your-proxy-domain/admin` (or `https://your-server:9099/admin` with `CROSSDESK_TLS=1`). The session cookie gets the `Secure` flag only over HTTPS (`CROSSDESK_TLS=1`, or a trusted reverse proxy sending `X-Forwarded-Proto: https`); plain `http://ip:port/admin` also works, but the password and session travel unencrypted, so use it only on a private network or for debugging.
 
 | Page | Purpose |
 | --- | --- |

@@ -103,7 +103,7 @@ Clients only use `stun:` / `turn:` (UDP / TCP), so TLS / DTLS listeners are disa
 
 See [below](#3-open-ports-and-start) for the firewall and security-group ports. Then set up your [reverse proxy](#reverse-proxy) (or, with `CROSSDESK_TLS=1`, distribute `${CROSSDESK_DATA_DIR}/certs/api.crossdesk.cn_root.crt`) and configure clients as described in [Certificates and client setup](#clients).
 
-> **Upgrading an existing deployment:** installs made with `install.sh` keep TLS automatically (the script writes `CROSSDESK_TLS=1` when the existing configuration has no such line). If you manage the configuration yourself, add `CROSSDESK_TLS=1` to keep the old WSS / HTTPS behaviour; without it the server switches to plain WS / HTTP.
+> **Upgrading an existing deployment:** `install.sh` writes `CROSSDESK_TLS=0` when the existing configuration has no such line and prints a warning; pass `--tls` to keep built-in TLS. If you manage the configuration yourself, add `CROSSDESK_TLS=1` to keep the old WSS / HTTPS behaviour; without it the server switches to plain WS / HTTP.
 
 <a id="run-services"></a>
 
@@ -227,6 +227,7 @@ server {
         proxy_set_header Connection $connection_upgrade;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
         # Keep idle WebSocket connections open
         proxy_read_timeout 3600s;
         proxy_send_timeout 3600s;
@@ -245,7 +246,7 @@ crossdesk.example.com {
 Notes:
 
 - **Keep the plain port private.** The server's own port carries unencrypted traffic. Open only `443` (the proxy) to the internet, and block `CROSSDESK_SERVER_PORT` in the firewall and cloud security group; a proxy on the same host reaches it over `127.0.0.1`.
-- **Admin dashboard over HTTPS only.** The dashboard's session cookie has the `Secure` flag, so open `https://<proxy domain>/admin` (or `https://<EXTERNAL_IP>:<port>/admin` with `CROSSDESK_TLS=1`). Logging in at plain `http://ip:port/admin` does not persist.
+- **Admin dashboard.** Prefer `https://<proxy domain>/admin` (or `https://<EXTERNAL_IP>:<port>/admin` with `CROSSDESK_TLS=1`). The session cookie gets the `Secure` flag only over HTTPS (`CROSSDESK_TLS=1`, or a trusted reverse proxy sending `X-Forwarded-Proto: https`); plain `http://ip:port/admin` also works, but the password and session travel unencrypted, so use it only on a private network or for debugging.
 - **TURN is separate.** The proxy only carries signaling and HTTP; STUN / TURN (`3478`, `50000`–`60000/UDP`) still connect directly to Coturn.
 
 <a id="trusted-proxies"></a>

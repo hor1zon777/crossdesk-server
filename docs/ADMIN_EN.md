@@ -8,7 +8,7 @@
 
 ## Admin dashboard
 
-Set both `ADMIN_USERNAME` and `ADMIN_PASSWORD` in `.env`, then run `sudo docker compose up -d --no-build` again. Setting only one does not enable the dashboard. Open **`https://<proxy domain>/admin`** through your HTTPS reverse proxy (the default, with `CROSSDESK_TLS=0`), or **`https://server-address:9099/admin`** with `CROSSDESK_TLS=1` after trusting the certificate, and log in with that account. The session cookie has the `Secure` flag, so a plain `http://ip:port/admin` login will not persist; see the [reverse proxy setup](DEPLOYMENT_EN.md#reverse-proxy).
+Set both `ADMIN_USERNAME` and `ADMIN_PASSWORD` in `.env`, then run `sudo docker compose up -d --no-build` again. Setting only one does not enable the dashboard. Open **`https://<proxy domain>/admin`** through your HTTPS reverse proxy (the default, with `CROSSDESK_TLS=0`), or **`https://server-address:9099/admin`** with `CROSSDESK_TLS=1` after trusting the certificate, and log in with that account. The session cookie gets the `Secure` flag only over HTTPS (`CROSSDESK_TLS=1`, or a trusted reverse proxy sending `X-Forwarded-Proto: https`); plain `http://ip:port/admin` also works, but the password and session travel unencrypted, so use it only on a private network or for debugging. See the [reverse proxy setup](DEPLOYMENT_EN.md#reverse-proxy).
 
 | Area / control | Action |
 | --- | --- |
@@ -67,7 +67,7 @@ Web and CLI temporary identities, presence and historical associations are remov
 
 On wider screens, device and session lists appear side by side with search and pagination kept visible. Mobile layouts keep search and client-type selection available, group platform/version/sort controls under filters, and show compact records or cards with touch-friendly actions.
 
-While visible, the overview refreshes data every 5 seconds and updates displayed durations every second. Data management and About do not poll device or session lists. Admin sessions are held in memory, expire after 8 hours by default, and require a new login after a server restart. Dashboard login cookies carry the `Secure` flag, so the dashboard must be opened over HTTPS (through the reverse proxy, or with `CROSSDESK_TLS=1`).
+While visible, the overview refreshes data every 5 seconds and updates displayed durations every second. Data management and About do not poll device or session lists. Admin sessions are held in memory, expire after 8 hours by default, and require a new login after a server restart. Login cookies carry the `Secure` flag when the dashboard is opened over HTTPS; plain HTTP works but is unencrypted, so keep it to private networks.
 
 Admin login starts a 15-minute cooldown after 5 failures from one source IP or 20 failures across all sources within 15 minutes. Wrong usernames and passwords share these budgets. Changing usernames, cookies or connections does not reset failures, and successful logins do not clear unexpired failures. During cooldown, credentials are not verified and no session cookie is issued; the API returns `429 too_many_login_attempts`, a `Retry-After` header and JSON `retry_after` in seconds. The login page displays the wait time. Rejected requests do not extend cooldown, and existing admin sessions remain valid.
 

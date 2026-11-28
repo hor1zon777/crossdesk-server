@@ -76,7 +76,7 @@ CrossDesk Server 一键安装脚本
   --port <端口>             信令端口（CROSSDESK_SERVER_PORT），默认 9099
   --tls                     启用内置 TLS（WSS / HTTPS，自签名证书，CROSSDESK_TLS=1）
   --no-tls                  关闭内置 TLS，以明文 WS / HTTP 监听，由反向代理负责 HTTPS
-                            （新安装的默认值；升级时保持已有配置）
+                            （默认值；配置中已有 CROSSDESK_TLS 时保持不变）
   --with-coturn             同时安装并配置 Coturn（TURN 中继），并为其开启保活
   --open-firewall           自动在 ufw / firewalld 中放通所需端口
   --version <tag>           安装指定版本，默认 ${VERSION}
@@ -441,12 +441,12 @@ ensure_config() {
   [[ -z "$PORT_ARG" ]] || set_conf CROSSDESK_SERVER_PORT "$PORT_ARG"
   [[ -n "$(get_conf CROSSDESK_SERVER_PORT)" ]] || set_conf CROSSDESK_SERVER_PORT 9099
 
-  # 内置 TLS：旧版本始终启用 TLS，升级时为缺少该项的旧配置补上 1，避免已部署的客户端失联。
+  # 内置 TLS：默认关闭。旧版本始终启用 TLS，升级缺少该项的旧配置时同样写入 0 并提示。
   if [[ -n "$TLS_ARG" ]]; then
     set_conf CROSSDESK_TLS "$TLS_ARG"
   elif ! grep -q "^CROSSDESK_TLS=" "$CONFIG"; then
-    set_conf CROSSDESK_TLS "$([[ $NEW_CONFIG -eq 1 ]] && echo 0 || echo 1)"
-    [[ $NEW_CONFIG -eq 1 ]] || info "已有配置未设置 CROSSDESK_TLS，按旧版行为写入 CROSSDESK_TLS=1（使用 --no-tls 可关闭）"
+    set_conf CROSSDESK_TLS 0
+    [[ $NEW_CONFIG -eq 1 ]] || warn "内置 TLS 现已默认关闭（CROSSDESK_TLS=0），信令改为明文 WS / HTTP，请用反向代理提供 HTTPS；需继续使用内置 TLS 请加 --tls 重新执行"
   fi
 
   chown "root:$SERVICE_USER" "$CONFIG"
@@ -680,7 +680,7 @@ print_summary() {
     if [[ $TLS_ENABLED -eq 1 ]]; then
       printf '管理后台:   https://%s:%s/admin\n' "$external" "$PORT"
     else
-      printf '管理后台:   https://<反向代理域名>/admin\n'
+      printf '管理后台:   https://<反向代理域名>/admin（内网调试可直接用 http://127.0.0.1:%s/admin）\n' "$PORT"
     fi
     if [[ $NEW_CONFIG -eq 1 ]]; then
       printf '管理员:     %s / %s（请妥善保存）\n' "$admin_user" "$admin_pass"

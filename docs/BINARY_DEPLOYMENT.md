@@ -36,7 +36,7 @@ curl -fsSL https://github.com/hor1zon777/crossdesk-server/releases/latest/downlo
 | `-y, --yes` | 非交互模式 |
 | `--uninstall` / `--purge` | 卸载服务；`--purge` 同时删除配置、数据和运行用户 |
 
-- **升级**：重新执行同一条命令即可，已有配置和数据会保留，旧二进制备份为 `crossdesk_server.bak`。升级前仍建议按[第 9 步](#maintenance)备份数据。旧版始终启用内置 TLS，因此升级时若已有配置没有 `CROSSDESK_TLS` 一项，脚本会写入 `CROSSDESK_TLS=1` 保持原行为，客户端无需改动；要改用反向代理，部署好代理后加 `--no-tls` 重新执行即可。
+- **升级**：重新执行同一条命令即可，已有配置和数据会保留，旧二进制备份为 `crossdesk_server.bak`。升级前仍建议按[第 9 步](#maintenance)备份数据。旧版始终启用内置 TLS，新版默认关闭：升级时若已有配置没有 `CROSSDESK_TLS` 一项，脚本会写入 `CROSSDESK_TLS=0` 并提示，信令改为明文，请先部署好反向代理；要继续使用内置 TLS，加 `--tls` 重新执行即可。
 - **校验**：Release 附带 `SHA256SUMS`，脚本下载后自动校验，不匹配时中止安装。
 - **国内网络**：脚本先直连 GitHub，连接失败或下载中断（低于 1 KB/s 持续 20 秒）时，依次改用内置镜像 `ghfast.top`、`gh-proxy.com`、`gh-proxy.org`。二进制与 `SHA256SUMS` 会尽量从不同来源获取以交叉校验，单个镜像篡改文件时会被发现。如果连脚本本身都下载不了，可以通过镜像获取：
 
@@ -326,6 +326,7 @@ server {
         proxy_set_header Host            $host;
         proxy_set_header X-Real-IP       $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
 
         # 空闲的 WebSocket 连接不要被代理过早断开
         proxy_read_timeout 3600s;
@@ -370,7 +371,7 @@ curl --fail --cacert /var/lib/crossdesk/certs/api.crossdesk.cn_root.crt \
 
 返回 `{"active_connection_count":0, ...}` 之类的 JSON 即为正常。`CROSSDESK_TLS=1` 时，再从**另一台机器**访问 `https://<EXTERNAL_IP>:9099/stats`，确认安全组已放通（未导入根证书时浏览器会提示证书不受信任，属于正常现象）；默认模式则确认能通过反向代理的域名访问，且公网无法直接访问 `9099`。
 
-管理后台地址为 `https://<反代域名>/admin`（`CROSSDESK_TLS=1` 时为 `https://<EXTERNAL_IP>:9099/admin`），账号密码见配置文件中的 `ADMIN_USERNAME` / `ADMIN_PASSWORD`。后台登录 Cookie 带 `Secure` 标志，必须通过 HTTPS 访问，直接用 `http://IP:端口/admin` 登录无法保持会话。
+管理后台地址为 `https://<反代域名>/admin`（`CROSSDESK_TLS=1` 时为 `https://<EXTERNAL_IP>:9099/admin`），账号密码见配置文件中的 `ADMIN_USERNAME` / `ADMIN_PASSWORD`。登录 Cookie 只在 HTTPS（`CROSSDESK_TLS=1`，或受信反向代理传入 `X-Forwarded-Proto: https`）下带 `Secure` 标志；明文 `http://IP:端口/admin` 也能登录，但密码与会话会以明文传输，仅建议在内网或调试时使用。
 
 确认 Coturn 正在监听：
 
@@ -418,7 +419,7 @@ sudo systemctl restart crossdesk-server
 
 升级前请阅读对应版本的 Release 说明，并核对客户端版本兼容性。
 
-> **TLS 默认值变化：** 旧版始终启用内置 TLS，新版默认 `CROSSDESK_TLS=0`。如果你的配置文件里没有 `CROSSDESK_TLS`，手动升级到新版后服务会切换为明文 WS / HTTP，客户端将无法连接；请先在配置中添加 `CROSSDESK_TLS=1` 保持原行为（一键安装脚本升级时会自动补上），或先部署好反向代理再改用默认模式。
+> **TLS 默认值变化：** 旧版始终启用内置 TLS，新版默认 `CROSSDESK_TLS=0`。如果你的配置文件里没有 `CROSSDESK_TLS`，手动升级到新版后服务会切换为明文 WS / HTTP，客户端将无法连接；请先在配置中添加 `CROSSDESK_TLS=1` 保持原行为（一键安装脚本升级时加 `--tls`），或先部署好反向代理再改用默认模式。
 
 ### 轮换证书（仅 `CROSSDESK_TLS=1`）
 
@@ -503,7 +504,7 @@ sudo systemctl daemon-reload
 代理没有传 `X-Forwarded-For` / `X-Real-IP`，或代理地址不在 `CROSSDESK_TRUSTED_PROXIES` 中（代理在 Docker 或另一台主机时需要加入其地址 / 网段）。
 
 **管理后台登录后立即退回登录页**
-后台 Cookie 带 `Secure` 标志，必须通过 `https://` 访问；用 `http://IP:端口/admin` 登录无法保持会话。
+经反向代理访问时请确认代理传入了 `X-Forwarded-Proto`（nginx 示例已包含）；明文 `http://IP:端口/admin` 也可登录，但不加密。
 
 **忘记管理员密码**
 查看或修改配置文件中的 `ADMIN_PASSWORD`，然后重启服务。

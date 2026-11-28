@@ -27,7 +27,7 @@ sudo docker compose pull
 sudo docker compose up -d --no-build
 ```
 
-> **TLS 默认值变化：** 旧版始终启用内置 TLS，新版默认 `CROSSDESK_TLS=0`（明文 WS / HTTP，由反向代理提供 HTTPS）。用旧 `.env` 升级 Compose 部署前，需先在 `.env` 中添加 `CROSSDESK_TLS=1` 保持原行为，否则客户端将无法连接；二进制一键安装脚本升级时会自动补上。详见[内置 TLS 与反向代理](#tls-proxy)。
+> **TLS 默认值变化：** 旧版始终启用内置 TLS，新版默认 `CROSSDESK_TLS=0`（明文 WS / HTTP，由反向代理提供 HTTPS）。用旧 `.env` 升级 Compose 部署前，需先在 `.env` 中添加 `CROSSDESK_TLS=1` 保持原行为，否则客户端将无法连接；二进制一键安装脚本升级时会写入 `CROSSDESK_TLS=0`，需保持原行为请加 `--tls`。详见[内置 TLS 与反向代理](#tls-proxy)。
 
 `docker compose restart` 用于重启现有容器，不会应用修改后的环境变量或镜像。信令日志按服务进程的本地日期追加到 `${CROSSDESK_LOG_DIR}/crossdesk-server_YYYY-MM-DD.log`；Coturn 日志写入同目录下的 `coturn/turn_YYYY-MM-DD.log`，默认容器时区为 UTC，查看时请选择实际存在的日期文件。新版 Compose 关闭 Docker 日志副本，避免只按容量轮转的副本绕过保存期限；`docker compose logs` 不再提供这两个服务的日志。启动失败时，可用 `sudo docker compose run --rm --service-ports crossdesk-server` 在前台查看启动输出，运行前先停止原信令容器以避免端口冲突。
 
@@ -202,7 +202,7 @@ SQLite 启用 `secure_delete`，删除后尝试非阻塞 WAL 检查点；这不�
 | `CROSSDESK_TLS` | `0` | `0`：服务监听明文 WS / HTTP，不创建 `certs` 目录，由你的 HTTPS 反向代理对外提供 `wss://` / `https://`；`1`：内置 TLS，首次启动为 `EXTERNAL_IP` 生成自签名证书，证书每 30 秒检测一次变化并热重载，`--generate-certs` 轮换仅适用于此模式。可填 `1/true/yes/on`、`0/false/no/off` 或留空，其他值使启动失败 |
 | `CROSSDESK_TRUSTED_PROXIES` | `127.0.0.1,::1` | 可信反向代理的 IP / CIDR，逗号或空格分隔；设为空表示不信任任何代理 |
 
-TCP 对端在可信列表内的连接，限流、登录风控和日志使用的客户端 IP 取自 `X-Forwarded-For`（从右向左跳过可信代理），没有则取 `X-Real-IP`；这类连接同时不受单来源握手准入限制（`CROSSDESK_HANDSHAKE_SOURCE_*`）约束，全局连接限制仍然生效。代理运行在 Docker 或另一台主机时，需把其地址 / 网段加入列表（如 `172.16.0.0/12`），否则所有用户会共享代理地址的来源额度。管理后台 Cookie 带 `Secure` 标志，必须经 HTTPS 访问。反向代理的 nginx / Caddy 配置示例见[部署指南](DEPLOYMENT.md#reverse-proxy)。
+TCP 对端在可信列表内的连接，限流、登录风控和日志使用的客户端 IP 取自 `X-Forwarded-For`（从右向左跳过可信代理），没有则取 `X-Real-IP`；这类连接同时不受单来源握手准入限制（`CROSSDESK_HANDSHAKE_SOURCE_*`）约束，全局连接限制仍然生效。代理运行在 Docker 或另一台主机时，需把其地址 / 网段加入列表（如 `172.16.0.0/12`），否则所有用户会共享代理地址的来源额度。后台登录 Cookie 仅在 HTTPS（含受信代理传入 `X-Forwarded-Proto: https`）下带 `Secure` 标志。反向代理的 nginx / Caddy 配置示例见[部署指南](DEPLOYMENT.md#reverse-proxy)。
 
 ### 备份与迁移
 
@@ -228,4 +228,4 @@ sudo docker compose up -d --no-build
 | 反向代理后日志 / 限流里的来源 IP 全是代理地址 | 代理是否传了 `X-Forwarded-For` / `X-Real-IP`，代理地址是否在 `CROSSDESK_TRUSTED_PROXIES` 内 |
 | 已连服务器但对端离线 | 两端是否使用同一服务，被控端是否运行，是否复制了当前 ID |
 | P2P 失败且无法中继 | 客户端中继选项、客户端版本、共享密钥一致性、TURN 与媒体端口是否放通 |
-| 后台未启用 / 登录失败 | 两个管理环境变量是否均已传入，是否重新创建容器，是否通过 HTTPS（反向代理域名）访问，`http://IP:端口` 下 `Secure` Cookie 不会保存 |
+| 后台未启用 / 登录失败 | 两个管理环境变量是否均已传入，是否重新创建容器，经反代 HTTPS 访问时代理是否传入 `X-Forwarded-Proto` |

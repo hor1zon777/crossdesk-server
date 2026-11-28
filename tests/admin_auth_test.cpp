@@ -41,6 +41,14 @@ int main() {
          "session cookie is secure");
   expect(cookie.find("SameSite=Strict") != std::string::npos,
          "session cookie has strict same site policy");
+  const std::string plain_cookie = auth.BuildSessionCookie(*token, false);
+  expect(plain_cookie.find("Secure") == std::string::npos,
+         "plain HTTP session cookie omits Secure");
+  expect(plain_cookie.find("HttpOnly") != std::string::npos &&
+             plain_cookie.find("SameSite=Strict") != std::string::npos,
+         "plain HTTP session cookie keeps HttpOnly and SameSite");
+  expect(auth.BuildExpiredCookie(false).find("Secure") == std::string::npos,
+         "plain HTTP expired cookie omits Secure");
 
   std::string extracted = AdminAuth::ExtractCookie(
       "foo=bar; cd_admin_session=" + *token + "; theme=dark",

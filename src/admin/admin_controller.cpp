@@ -725,7 +725,9 @@ AdminHttpResponse AdminController::HandleLogin(
   }
 
   AdminHttpResponse response = JsonResponse(200, {{"ok", true}});
-  response.headers.push_back({"Set-Cookie", auth_->BuildSessionCookie(*result.token)});
+  response.headers.push_back(
+      {"Set-Cookie",
+       auth_->BuildSessionCookie(*result.token, request.secure_transport)});
   return response;
 }
 
@@ -741,7 +743,8 @@ AdminHttpResponse AdminController::HandleLogout(
   }
 
   AdminHttpResponse response = JsonResponse(200, {{"ok", true}});
-  response.headers.push_back({"Set-Cookie", auth_->BuildExpiredCookie()});
+  response.headers.push_back(
+      {"Set-Cookie", auth_->BuildExpiredCookie(request.secure_transport)});
   return response;
 }
 

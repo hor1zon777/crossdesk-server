@@ -83,7 +83,7 @@ sudo docker compose ps
 
 首次启动创建数据库（`CROSSDESK_TLS=1` 时同时生成证书），随后按下文配置**反向代理与客户端**。Compose 健康检查只确认密钥就绪（开启 TLS 时另需证书文件存在），仍需验证 HTTPS 与真实远控连接。Compose 默认端口为 `9099`，独立二进制默认端口为 `9090`。
 
-> **从旧版升级：** 旧版始终启用内置 TLS，新版默认关闭。一键安装脚本升级时检测到配置里没有 `CROSSDESK_TLS` 会自动写入 `CROSSDESK_TLS=1`，保持原行为；**Docker Compose 用户**使用旧 `.env` 升级前，需自行添加 `CROSSDESK_TLS=1`，否则服务会切换为明文 WS / HTTP，原有客户端将无法连接。
+> **从旧版升级：** 旧版始终启用内置 TLS，新版默认关闭。配置里没有 `CROSSDESK_TLS` 时按关闭处理：一键安装脚本升级会写入 `CROSSDESK_TLS=0` 并给出提示（要继续使用内置 TLS 请加 `--tls`）；**Docker Compose 用户**要保持原行为需在 `.env` 中添加 `CROSSDESK_TLS=1`。切换为明文后，需先部署好反向代理，否则原有客户端将无法连接。
 
 [完整部署指南](docs/DEPLOYMENT.md) · [自定义 ICE / TURN 节点](docs/DEPLOYMENT.md#ice)
 
@@ -104,7 +104,7 @@ sudo docker compose ps
 
 ## 后台管理
 
-在 `.env` 中**同时设置** `ADMIN_USERNAME` 和 `ADMIN_PASSWORD`，执行 `sudo docker compose up -d --no-build` 重新创建容器，然后打开 `https://<反代域名>/admin`（`CROSSDESK_TLS=1` 时为 `https://<EXTERNAL_IP>:9099/admin`）。后台登录 Cookie 带 `Secure` 标志，**必须通过 HTTPS 访问**；直接用 `http://IP:端口/admin` 登录无法保持会话。
+在 `.env` 中**同时设置** `ADMIN_USERNAME` 和 `ADMIN_PASSWORD`，执行 `sudo docker compose up -d --no-build` 重新创建容器，然后打开 `https://<反代域名>/admin`（`CROSSDESK_TLS=1` 时为 `https://<EXTERNAL_IP>:9099/admin`）。登录 Cookie 只在 HTTPS（`CROSSDESK_TLS=1`，或受信反向代理传入 `X-Forwarded-Proto: https`）下带 `Secure` 标志；明文 `http://IP:端口/admin` 也能登录，但密码与会话会以明文传输，仅建议在内网或调试时使用。
 
 | 页面 | 用途 |
 | --- | --- |

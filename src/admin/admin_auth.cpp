@@ -131,14 +131,15 @@ void AdminAuth::Logout(const std::string& token) {
   sessions_.erase(token);
 }
 
-std::string AdminAuth::BuildSessionCookie(const std::string& token) const {
-  return std::string(kSessionCookieName) + "=" + token +
-         "; HttpOnly; Secure; SameSite=Strict; Path=/";
+std::string AdminAuth::BuildSessionCookie(const std::string& token,
+                                          bool secure) const {
+  return std::string(kSessionCookieName) + "=" + token + "; HttpOnly" +
+         (secure ? "; Secure" : "") + "; SameSite=Strict; Path=/";
 }
 
-std::string AdminAuth::BuildExpiredCookie() const {
-  return std::string(kSessionCookieName) +
-         "=; Max-Age=0; HttpOnly; Secure; SameSite=Strict; Path=/";
+std::string AdminAuth::BuildExpiredCookie(bool secure) const {
+  return std::string(kSessionCookieName) + "=; Max-Age=0; HttpOnly" +
+         (secure ? "; Secure" : "") + "; SameSite=Strict; Path=/";
 }
 
 std::string AdminAuth::ExtractCookie(const std::string& cookie_header,

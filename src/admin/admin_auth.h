@@ -33,8 +33,10 @@ class AdminAuth {
   const std::string& Username() const { return username_; }
   void Logout(const std::string& token);
 
-  std::string BuildSessionCookie(const std::string& token) const;
-  std::string BuildExpiredCookie() const;
+  // secure 为 false 时省略 Secure 标志，供明文 HTTP 访问使用。
+  std::string BuildSessionCookie(const std::string& token,
+                                 bool secure = true) const;
+  std::string BuildExpiredCookie(bool secure = true) const;
 
   static std::string ExtractCookie(const std::string& cookie_header,
                                    const std::string& name);

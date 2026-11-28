@@ -8,7 +8,7 @@
 
 ## 后台管理
 
-在 `.env` 中同时设置 `ADMIN_USERNAME` 和 `ADMIN_PASSWORD`，然后重新执行 `sudo docker compose up -d --no-build`。只设置其中一项不会启用后台。浏览器访问 **`https://<反代域名>/admin`**（经反向代理，见[部署指南](DEPLOYMENT.md#reverse-proxy)；`CROSSDESK_TLS=1` 时为 `https://<EXTERNAL_IP>:9099/admin`，需先信任证书）并使用该账户登录。登录 Cookie 带 `Secure` 标志，因此**必须通过 HTTPS 访问**，直接用 `http://IP:端口/admin` 登录无法保持会话。
+在 `.env` 中同时设置 `ADMIN_USERNAME` 和 `ADMIN_PASSWORD`，然后重新执行 `sudo docker compose up -d --no-build`。只设置其中一项不会启用后台。浏览器访问 **`https://<反代域名>/admin`**（经反向代理，见[部署指南](DEPLOYMENT.md#reverse-proxy)；`CROSSDESK_TLS=1` 时为 `https://<EXTERNAL_IP>:9099/admin`，需先信任证书）并使用该账户登录。登录 Cookie 只在 HTTPS（`CROSSDESK_TLS=1`，或受信反向代理传入 `X-Forwarded-Proto: https`）下带 `Secure` 标志；明文 `http://IP:端口/admin` 也能登录，但密码与会话会以明文传输，仅建议在内网或调试时使用。
 
 顶部导航中，**运行概览**（`/admin/overview`）查看指标、客户端及活动会话；**数据管理**（`/admin/data`）查询、导出和清理设备记录；**账号管理**（`/admin/accounts`）管理用户账号及其设备；**风控管理**（`/admin/risk`）管理密码认证限制；**关于**（`/admin/about`）查看服务端版本、项目简介、许可证和项目链接。各页面支持直接访问、刷新和浏览器前进／后退，未登录时先显示登录页，登录后进入原目标页面。`/admin` 仍默认显示运行概览。
 
@@ -70,7 +70,7 @@ CLI 使用临时 `cli-xxxxxxxxx` ID，仅可作为控制方；后台单独统计
 
 ### 刷新与登录
 
-运行概览可见时每 5 秒刷新数据，时长每秒更新显示；数据管理和关于页不轮询设备及会话列表。管理登录会话保存在内存中，默认有效期 8 小时；服务重启后需要重新登录。后台使用带 `Secure` 标志的登录 Cookie，只能经 HTTPS（反向代理或 `CROSSDESK_TLS=1`）访问。
+运行概览可见时每 5 秒刷新数据，时长每秒更新显示；数据管理和关于页不轮询设备及会话列表。管理登录会话保存在内存中，默认有效期 8 小时；服务重启后需要重新登录。经 HTTPS 访问时登录 Cookie 带 `Secure` 标志；明文 HTTP 访问可用但不加密，建议仅在内网使用。
 
 后台登录在 15 分钟内同一来源 IP 失败 5 次，或所有来源合计失败 20 次后，从达到阈值起冷却 15 分钟。错误用户名与错误密码共用失败额度；更换用户名、Cookie 或连接不会重置计数，成功登录也不清除尚未过期的失败记录。冷却期间不再验证凭据或发放会话 Cookie，接口返回 `429 too_many_login_attempts`、`Retry-After` 响应头和 JSON 的 `retry_after` 秒数，页面显示等待时间；被拒请求不延长冷却，已有管理会话继续有效。
 

@@ -1,6 +1,7 @@
 #include "signal_server.h"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <csignal>
 #include <cstdint>
@@ -945,6 +946,17 @@ void SignalServer::OnHttp(websocketpp::connection_hdl hdl) {
                            con->get_request_header("X-CrossDesk-CSRF"),
                            con->get_request_header("Content-Type"),
                            it->second->source_address};
+  request.secure_transport = tls_enabled_;
+  if (!request.secure_transport && it->second->via_trusted_proxy) {
+    auto proto = con->get_request_header("X-Forwarded-Proto");
+    for (auto& ch : proto)
+      ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    // 多级代理时取最左侧（最靠近浏览器）的协议。
+    proto = proto.substr(0, proto.find(','));
+    proto.erase(0, proto.find_first_not_of(" \t"));
+    proto.erase(proto.find_last_not_of(" \t") + 1);
+    request.secure_transport = proto == "https";
+  }
   auto state = it->second;
   // Explicitly retain deferred connections: defer_http_response cancels the
   // library's handshake timer. Our deadline below bounds their lifetime.
